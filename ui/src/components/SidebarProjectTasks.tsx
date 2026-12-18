@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Folder, FolderOpen } from "lucide-react";
-import type { Issue, Project } from "@paperclipai/shared";
+import type { CompactIssue, Project } from "@paperclipai/shared";
 import { issuesApi } from "@/api/issues";
 import { queryKeys } from "@/lib/queryKeys";
 import { cn } from "@/lib/utils";
@@ -15,16 +15,17 @@ export function SidebarProjectTasks({ project, userId, renderRow, className, ren
   userId?: string | null;
   renderRow: (toggle: ReactNode) => ReactNode;
   className?: string;
-  renderTask?: (task: Issue) => ReactNode;
+  renderTask?: (task: CompactIssue) => ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
   const contentId = useId();
   const { data: tasks, isPending, error } = useQuery({
     queryKey: [...queryKeys.issues.listByProject(project.companyId, project.id), "sidebar-tasks", userId ?? "__local_board__"],
-    queryFn: ({ signal }) => issuesApi.list(project.companyId, {
+    queryFn: ({ signal }) => issuesApi.listCompact(project.companyId, {
       projectId: project.id, includeReadState: true, limit: 12, sortField: "updated", sortDir: "desc",
     }, { signal }),
     enabled: expanded,
+    staleTime: 30_000,
   });
   const FolderIcon = expanded ? FolderOpen : Folder;
   return <div className="design-sidebar-primary">

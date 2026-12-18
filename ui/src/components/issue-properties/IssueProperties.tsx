@@ -526,31 +526,28 @@ export function IssueProperties({
   });
 
   const { data: allIssues, isFetching: isFetchingIssuePickerIssues } = useQuery({
-    queryKey: queryKeys.issues.list(companyId!),
-    queryFn: () => issuesApi.list(companyId!),
+    queryKey: [...queryKeys.issues.list(companyId!), "picker-compact"],
+    queryFn: ({ signal }) => issuesApi.listCompact(companyId!, undefined, { signal }),
     enabled: !!companyId && (parentOpen || (blockedByOpen && normalizedBlockedBySearch.length === 0)),
+    staleTime: 30_000,
   });
 
   const { data: searchedBlockedByIssues, isFetching: isFetchingSearchedBlockedByIssues } = useQuery({
     queryKey: companyId
-      ? queryKeys.issues.search(companyId, normalizedBlockedBySearch, undefined, ISSUE_BLOCKER_SEARCH_LIMIT)
-      : ["issues", "blocker-search", normalizedBlockedBySearch, ISSUE_BLOCKER_SEARCH_LIMIT],
-    queryFn: () => issuesApi.list(companyId!, {
-      q: normalizedBlockedBySearch,
-      limit: ISSUE_BLOCKER_SEARCH_LIMIT,
-    }),
+      ? [...queryKeys.issues.search(companyId, normalizedBlockedBySearch, undefined, ISSUE_BLOCKER_SEARCH_LIMIT), "compact"]
+      : ["issues", "blocker-search", normalizedBlockedBySearch, ISSUE_BLOCKER_SEARCH_LIMIT, "compact"],
+    queryFn: ({ signal }) => issuesApi.listCompact(companyId!, { q: normalizedBlockedBySearch, limit: ISSUE_BLOCKER_SEARCH_LIMIT }, { signal }),
     enabled: !!companyId && blockedByOpen && normalizedBlockedBySearch.length > 0,
+    staleTime: 30_000,
   });
 
   const { data: searchedParentIssues, isFetching: isFetchingSearchedParentIssues } = useQuery({
     queryKey: companyId
-      ? queryKeys.issues.search(companyId, normalizedParentSearch, undefined, ISSUE_BLOCKER_SEARCH_LIMIT)
-      : ["issues", "blocker-search", normalizedParentSearch, ISSUE_BLOCKER_SEARCH_LIMIT],
-    queryFn: () => issuesApi.list(companyId!, {
-      q: normalizedParentSearch,
-      limit: ISSUE_BLOCKER_SEARCH_LIMIT,
-    }),
+      ? [...queryKeys.issues.search(companyId, normalizedParentSearch, undefined, ISSUE_BLOCKER_SEARCH_LIMIT), "compact"]
+      : ["issues", "blocker-search", normalizedParentSearch, ISSUE_BLOCKER_SEARCH_LIMIT, "compact"],
+    queryFn: ({ signal }) => issuesApi.listCompact(companyId!, { q: normalizedParentSearch, limit: ISSUE_BLOCKER_SEARCH_LIMIT }, { signal }),
     enabled: !!companyId && parentOpen && normalizedParentSearch.length > 0,
+    staleTime: 30_000,
   });
 
   const unarchiveFromInbox = useMutation({

@@ -112,6 +112,7 @@ vi.mock("@/api/issues", () => ({
     listDocuments: vi.fn(),
     listLabels: vi.fn(),
     list: vi.fn(),
+    listCompact: vi.fn(),
     getDocument: vi.fn(),
   },
 }));
@@ -338,5 +339,44 @@ describe("IssueProperties lazy query gating", () => {
     expect(agentsApi.list).not.toHaveBeenCalled();
     expect(accessApi.listUserDirectory).not.toHaveBeenCalled();
     expect(issuesApi.listLabels).not.toHaveBeenCalled();
+  });
+
+  it("loads compact issue rows with AbortSignal and warm cache when opening the Parent picker", async () => {
+    vi.mocked(issuesApi.listCompact).mockResolvedValue([
+      {
+        ...makeIssue({ id: "issue-uuid-2", identifier: "ABC-2", title: "Parent candidate" }),
+        activeRecoveryAction: null,
+        successfulRunHandoff: null,
+      },
+    ]);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <IssueProperties issue={makeIssue()} onUpdate={vi.fn()} sidePanelContentOnly />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const parentRow = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("None") && button.closest("div")?.previousElementSibling?.textContent?.includes("Parent"),
+    ) ?? Array.from(container.querySelectorAll("div")).find((div) => div.textContent?.trim() === "Parent")?.nextElementSibling?.querySelector("button");
+    expect(parentRow).toBeTruthy();
+
+    await act(async () => {
+      parentRow!.click();
+    });
+    await flush();
+
+    expect(issuesApi.list).not.toHaveBeenCalled();
+    expect(issuesApi.listCompact).toHaveBeenCalledTimes(1);
+    expect(issuesApi.listCompact).toHaveBeenCalledWith(
+      "company-1",
+      undefined,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 });
