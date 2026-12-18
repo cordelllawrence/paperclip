@@ -93,6 +93,62 @@ export const OPENCODE_DIRECT_PROVIDER_API_KEY_ENV_KEYS: readonly string[] = Obje
   DIRECT_PROVIDER_DEFAULTS,
 ).flatMap((spec) => spec.envKeys);
 
+
+interface LocalProviderSpec {
+  baseUrl: string;
+  apiKey?: string;
+  displayName?: string;
+  localBasePath?: "/v1" | "/v1beta";
+}
+
+let CACHED_LOCAL_PROVIDERS: Record<string, LocalProviderSpec> | null = null;
+let CACHED_LOCAL_PROVIDERS_RAW: string | undefined;
+
+function readLocalProvidersRegistry(
+  environment: NodeJS.ProcessEnv,
+): Record<string, LocalProviderSpec> {
+  const raw = environment.PAPERCLIP_LOCAL_PROVIDERS;
+  if (CACHED_LOCAL_PROVIDERS !== null && CACHED_LOCAL_PROVIDERS_RAW === raw) {
+    return CACHED_LOCAL_PROVIDERS;
+  }
+  CACHED_LOCAL_PROVIDERS_RAW = raw;
+  if (!raw || typeof raw !== "string") {
+    CACHED_LOCAL_PROVIDERS = {};
+    return CACHED_LOCAL_PROVIDERS;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      CACHED_LOCAL_PROVIDERS = {};
+      return CACHED_LOCAL_PROVIDERS;
+    }
+    const registry: Record<string, LocalProviderSpec> = {};
+    for (const [name, value] of Object.entries(parsed)) {
+      if (!name || !value || typeof value !== "object" || Array.isArray(value)) continue;
+      const entry = value as Record<string, unknown>;
+      if (typeof entry.baseUrl !== "string" || !entry.baseUrl.trim()) continue;
+      registry[name] = {
+        baseUrl: entry.baseUrl.trim(),
+        apiKey: typeof entry.apiKey === "string" ? entry.apiKey : undefined,
+        displayName: typeof entry.displayName === "string" ? entry.displayName : undefined,
+        localBasePath:
+          entry.localBasePath === "/v1beta" ? "/v1beta" : "/v1",
+      };
+    }
+    CACHED_LOCAL_PROVIDERS = registry;
+    return CACHED_LOCAL_PROVIDERS;
+  } catch {
+    CACHED_LOCAL_PROVIDERS = {};
+    return CACHED_LOCAL_PROVIDERS;
+  }
+}
+
+export function listLocalProviderNames(
+  environment: NodeJS.ProcessEnv = process.env,
+): string[] {
+  return Object.keys(readLocalProvidersRegistry(environment));
+}
+
 export function resolveOpenCodeProviderRoute(
   modelProvider: string | undefined,
   explicitEnvironment: NodeJS.ProcessEnv | undefined,
@@ -124,6 +180,21 @@ export function resolveOpenCodeProviderRoute(
       key: explicitEnvironment.PAPERCLIP_AI_PROVIDER_KEY ?? "",
       localBasePath: "/v1",
       overrideOpenAiCompatible: { name: "Paperclip connection" },
+    };
+  }
+  const localRegistry = readLocalProvidersRegistry(providerEnvironment);
+  const localMatch = localRegistry[modelProvider];
+  if (localMatch) {
+    const envOverrideKey =
+      explicitEnvironment?.[`PAPERCLIP_LOCAL_PROVIDER_${modelProvider.toUpperCase()}_KEY`];
+    return {
+      protocol: "openai_compatible_gateway",
+      baseUrl: localMatch.baseUrl,
+      key: (envOverrideKey ?? localMatch.apiKey ?? "").toString(),
+      localBasePath: (localMatch.localBasePath ?? "/v1") as "/v1" | "/v1beta",
+      overrideOpenAiCompatible: {
+        name: localMatch.displayName ?? modelProvider,
+      },
     };
   }
   if (!explicitEnvironment) return null;
