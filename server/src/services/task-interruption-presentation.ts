@@ -445,6 +445,17 @@ function projectTaskInterruptionState(issue: ProjectionIssue, input: ProjectionS
       && now - waiting.queuedAt >= WAITING_CONTINUATION_MOVE_FORWARD_MS)
     return { ...base, state: "working", canRetry: true, retryAction: "move_forward" };
   if (["running", "queued"].includes(run.status)) return { ...base, state: "working" };
+  // Restart can retire the same-run coordinator and record a fresh
+  // continuation. Moving it forward cannot satisfy an unmet dependency.
+  const restartWait = run.errorCode === "native_restart_recovery_blocked" && !!input.retryDependencies?.count;
+  if ((run.stoppedDependency || (restartWait && input.retryDependencies?.stopped)) && !system && !retryWait && !input.recoveryHandedToPerson && !input.question)
+    return { ...base, responsibility: "user", state: "waiting_for_user", userAction: "unblock", canRetry: false,
+      retryWait: { reason: "dependency_stopped",
+        message: "A required task’s run was stopped. Open the dependency and send a new message to continue it, or remove the dependency if the work is no longer required." } };
+  if ((run.nativeDependencyWait || restartWait) && !system && !retryWait && !input.recoveryHandedToPerson)
+    return { ...base, state: "working", canRetry: false,
+      retryWait: { reason: "dependency_blocked",
+        message: "The previous attempt stopped. Recovery is waiting for this task’s dependencies to finish." } };
   // Paperclip is continuing the task by itself: no failed attempt and no Retry.
   if (input.freshContinuation?.state === "continuing") {
     const pendingSince = input.freshContinuation.pendingSince;
@@ -515,14 +526,6 @@ function projectTaskInterruptionState(issue: ProjectionIssue, input: ProjectionS
         ? "Your work is saved. Paperclip is finishing shutdown."
         : "Paperclip couldn’t confirm shutdown. Your work is saved; continuation is paused." } };
   }
-  if (run.stoppedDependency && !system && !retryWait && !input.recoveryHandedToPerson && !input.question)
-    return { ...base, responsibility: "user", state: "waiting_for_user", userAction: "unblock", canRetry: false,
-      retryWait: { reason: "dependency_stopped",
-        message: "A required task’s run was stopped. Open the dependency and send a new message to continue it, or remove the dependency if the work is no longer required." } };
-  if (run.nativeDependencyWait && !system && !retryWait && !input.recoveryHandedToPerson)
-    return { ...base, state: "working", canRetry: false,
-      retryWait: { reason: "dependency_blocked",
-        message: "The previous attempt stopped. Recovery is waiting for this task’s dependencies to finish." } };
   if (retryAt && retryAt > now) return { ...base, state: "retry_scheduled",
     nextRetryAt: new Date(retryAt).toISOString(), canRetry: !preparationPending && !nativeResumeAt && run.status !== "scheduled_retry",
     ...(system?.nextAttemptAt && recoveryStep ? { recoveryStep } : {}) };
@@ -963,7 +966,8 @@ export async function taskInterruptionPresentations(
   const queuedCommentIssueIds = new Set(activeCurrentWaits.filter(wait => wait.queuedComment).map(wait => wait.issueId));
   const decisionWaits = activeCurrentWaits.filter(wait => wait.executionWaitReason === "decision_pending");
   const retryWaitMap = byIssue(activeCurrentWaits.filter(wait => wait.sourceRunId));
-  const retryIssueIds = [...retryWaitMap.keys()];
+  const retryIssueIds = [...new Set([...retryWaitMap.keys(), ...activeRuns
+    .filter(run => run.errorCode === "native_restart_recovery_blocked").map(run => run.issueId)])];
   const settledIssueIds = activeRuns.filter(run => run.completedTurnCleanup).map(run => run.issueId);
   const parentIds = activeIssues.filter(issue => issue.status === "blocked" && runMap.get(issue.id)?.status === "succeeded"
     && queuedCommentIssueIds.has(issue.id)).map(issue => issue.id);

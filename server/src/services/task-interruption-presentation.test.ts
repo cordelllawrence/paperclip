@@ -31,6 +31,15 @@ describe("pending question presentation", () => {
       expect(projectTaskInterruption(issue, { ...input, freshContinuation: { state: "continuing", pendingSince } }))
         .toMatchObject({ state: "waiting_for_user", userAction: "question", canRetry: false });
   });
+  it("keeps a stopped dependency ahead of a stale move-forward offer after restart", () => {
+    const state = { ...input, question: false, run: { ...failed, errorCode: "native_restart_recovery_blocked" },
+      freshContinuation: { state: "continuing" as const, pendingSince: Date.now() - 60 * 60_000 },
+      retryDependencies: { count: 1, stopped: true, cancelled: false, blocked: false, savingFilesOnly: false } };
+    expect(projectTaskInterruption(issue, state)).toMatchObject({ state: "waiting_for_user", canRetry: false,
+      retryWait: { reason: "dependency_stopped" } });
+    expect(projectTaskInterruption(issue, { ...state, retryDependencies: undefined }))
+      .toMatchObject({ retryAction: "move_forward", canRetry: true });
+  });
   it("preserves other current user gates", () => {
     for (const [gate, userAction] of [[{ approval: true }, "approval"], [{ paused: true }, "resume"],
       [{ ownerStopRequired: true }, "confirm_owner_stop"]] as const)

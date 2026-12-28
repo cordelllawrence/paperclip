@@ -106,6 +106,11 @@ describe.skipIf(!support.supported)("task interruption latest run query", () => 
       canRetry: false, retryWait: { reason: "dependency_stopped" } });
     expect(JSON.stringify(stopped)).not.toContain(child.id);
     expect(JSON.stringify(stopped)).not.toContain(child.title);
+    await db.update(heartbeatRuns).set({ errorCode: "native_restart_recovery_blocked" }).where(eq(heartbeatRuns.id, runId));
+    await db.update(nativeRunFinalizations).set({ phase: "terminal_failure", nextAttemptAt: null })
+      .where(eq(nativeRunFinalizations.runId, runId));
+    expect(await taskInterruptionPresentation(db, parent)).toMatchObject({ state: "waiting_for_user",
+      retryWait: { reason: "dependency_stopped" } });
     await db.insert(heartbeatRuns).values({ id: randomUUID(), companyId, agentId, nativeIssueId: child.id,
       scopeKind: "issue", status: "running", runtimeMode: "native" });
     expect(await taskInterruptionPresentation(db, parent)).toMatchObject({ state: "working",

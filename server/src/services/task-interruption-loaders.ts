@@ -394,6 +394,7 @@ export async function loadLatestInterruptionRuns(
 }
 
 export type RetryDependencies = {
+  stopped?: boolean;
   count: number;
   blocked: boolean;
   cancelled: boolean;
@@ -786,6 +787,14 @@ export async function filterAdmittedNativeResumes(params: {
   // the waiting parent only while the same assignee has no successor work.
   const ids = [...new Set([...dependencies.values()].flat())];
   if (!ids.length) return;
+  const stopped = await stoppedDependencyIds(db, companyId, ids);
+  for (const candidate of resumeCandidates) {
+    if (dependencies.get(candidate.id)?.some(id => stopped.has(id))) candidate.stoppedDependency = true;
+  }
+}
+
+async function stoppedDependencyIds(db: Db, companyId: string, ids: string[]) {
+  if (!ids.length) return new Set<string>();
   const candidates = await db.select({ id: issues.id, owner: issues.assigneeAgentId }).from(issues)
     .where(and(eq(issues.companyId, companyId), inArray(issues.id, ids), eq(issues.status, "in_progress"),
       notExists(db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
@@ -793,11 +802,9 @@ export async function filterAdmittedNativeResumes(params: {
         sql`${agentWakeupRequests.payload}->>'issueId' = ${issues.id}::text`)))));
   const owners = new Map(candidates.map(row => [row.id, row.owner]));
   const latest = await loadLatestInterruptionRuns(db, companyId, [...owners.keys()]);
-  const stopped = new Set(latest.filter(run => run.runtimeMode === "native" && run.nativeIssueId === run.issueId
-    && run.agentId && owners.get(run.issueId) === run.agentId && run.companyId === companyId && isAcknowledgedNativeStop({ ...run, companyId })).map(run => run.issueId));
-  for (const candidate of resumeCandidates) {
-    if (dependencies.get(candidate.id)?.some(id => stopped.has(id))) candidate.stoppedDependency = true;
-  }
+  return new Set(latest.filter(run => run.runtimeMode === "native" && run.nativeIssueId === run.issueId
+    && run.agentId && owners.get(run.issueId) === run.agentId && run.companyId === companyId
+    && isAcknowledgedNativeStop({ ...run, companyId })).map(run => run.issueId));
 }
 
 export async function clearUnheldDecisionWaits(
@@ -839,6 +846,7 @@ export async function loadRetryDependencyMap(
     ? await db.select({ id: issues.id, status: issues.status }).from(issues)
         .where(and(eq(issues.companyId, companyId), inArray(issues.id, blockerIds)))
     : [];
+  const stopped = await stoppedDependencyIds(db, companyId, statusRows.filter(row => row.status === "in_progress").map(row => row.id));
   const statusById = new Map(statusRows.map((row) => [row.id, row.status]));
   for (const [waitingIssueId, row] of readiness) {
     const blockerList = [...new Set(row.unresolvedBlockerIssueIds)];
@@ -847,6 +855,7 @@ export async function loadRetryDependencyMap(
     const saving = new Set(row.pendingFinalizeBlockerIssueIds);
     map.set(waitingIssueId, {
       count: blockerList.length,
+      stopped: blockerList.some(id => stopped.has(id)),
       blocked: statuses.includes("blocked"),
       cancelled: statuses.includes("cancelled"),
       savingFilesOnly: blockerList.every((id) => saving.has(id)),
