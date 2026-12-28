@@ -34,6 +34,30 @@ async function rpc(
 }
 
 describe("OpenCode MCP bridge", () => {
+  it("guides repeated finish attempts to a verified document repair across changed arguments", async () => {
+    const revision = "12345678-1234-4321-8321-123456789abc";
+    const handler = vi.fn(async ({ tool }: { tool: string }) => tool === "read_document"
+      ? { document: { latestRevisionId: revision } }
+      : { disposition: "applied", document: { latestRevisionId: revision } });
+    const bridge = await startOpenCodeMcpBridge({
+      tools: ["write_document", "read_document"].map(name => ({ name, inputSchema: { type: "object" } })),
+      handler,
+    });
+    bridges.push(bridge);
+    const call = async (id: number, name: string, args: object) =>
+      (await (await rpc(bridge, { id, method: "tools/call", params: { name, arguments: args } })).json() as { result: { content: { text: string }[] } }).result.content[0].text;
+    await call(1, "write_document", { key: "draft", baseRevisionId: "bad" });
+    await call(2, "read_document", { key: "other" });
+    const finish = (id: number) => call(id, "paperclip_finish", { reportedWorkDisposition: "done", summary: String(id) });
+    expect(await finish(3)).not.toContain(revision);
+    await call(4, "read_document", { key: "draft" });
+    expect(await finish(5)).toContain(revision);
+    expect(await finish(6)).toContain("Stop retrying finish");
+    expect(bridge.hasUnresolvedDocumentEdit()).toBe(true);
+    await call(7, "write_document", { key: "draft", baseRevisionId: revision });
+    expect(bridge.hasUnresolvedDocumentEdit()).toBe(false);
+  });
+
   it("caps exploration without charging replays or preventing publication", async () => {
     const handler = vi.fn(async () => "ok");
     const bridge = await startOpenCodeMcpBridge({

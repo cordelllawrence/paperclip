@@ -157,7 +157,8 @@ afterAll(async () => {
 });
 
 describe("OpenCodeServerDriver", () => {
-  it.each([true, false])("bounds repeated document rejection but allows a changed requirement (same=%s)", async same => {
+  it.each(["document", "contract", "changed"])("bounds repeated finish rejection (%s)", async kind => {
+    const same = kind !== "changed";
     const root = await mkdtemp(join(tmpdir(), "finish-loop-"));
     roots.push(root);
     let calls = 0;
@@ -167,6 +168,7 @@ describe("OpenCodeServerDriver", () => {
       completionFeedback: async () => {
         calls++;
         if (calls === 4) return "Accepted.";
+        if (kind === "contract") throw new Error("Semantic result completion contract revision does not match.");
         throw new Error("The assignee must save a nonempty task document keyed " + (same ? "draft" : "draft" + calls));
       },
     });
@@ -176,7 +178,7 @@ describe("OpenCodeServerDriver", () => {
       const events = await collectTurnEvents(session.events());
       expect(calls).toBe(same ? 3 : 4);
       expect(events.some(e => e.eventType === "run.result.proposed")).toBe(!same);
-      if (same) expect(events.at(-1)!.payload.error).toMatchObject({ code: "opencode_repeated_document_rejection", retryable: false });
+      if (same) expect(events.at(-1)!.payload.error).toMatchObject({ code: kind === "contract" ? "opencode_repeated_contract_rejection" : "opencode_repeated_document_rejection", retryable: false });
     } finally { await session.close({ reason: "test" }); }
   });
 
@@ -3031,6 +3033,8 @@ describe("OpenCodeServerDriver", () => {
       runtimeDirectory: root,
       command: fixture,
       systemInstructions: "large original system context",
+      taskEnvelope: createCodexTaskEnvelope({ objective: "Apply decision", contractRevision: "3",
+        criteria: [{ id: "human_response", requirement: "Apply response" }] }),
       environment: {
         PATH: process.env.PATH,
         OPENROUTER_API_KEY: "fixture-key",
@@ -3072,7 +3076,8 @@ describe("OpenCodeServerDriver", () => {
       ],
     });
     expect(submittedPrompt).not.toHaveProperty("tools");
-    expect(submittedPrompt).toHaveProperty("system", "large original system context");
+    expect(submittedPrompt).toHaveProperty("system", expect.stringContaining("large original system context"));
+    expect(submittedPrompt).toHaveProperty("system", expect.stringContaining('{"contractRevision":"3","criterionIds":["human_response"]}'));
     await recovered!.session!.close({ reason: "recovery-test" });
   });
 
@@ -3676,7 +3681,7 @@ describe("OpenCodeServerDriver", () => {
     const files = await readdir(root, { recursive: true });
     const evidence = files.find((name) => name.endsWith("fake-revision-repair.json"));
     expect(evidence).toBeDefined();
-    expect(JSON.parse(await readFile(join(root, evidence!), "utf8"))).toMatchObject({ result: { isError: true, content: [{ text: expect.stringContaining('Use contractRevision "approval-v2"') }] } });
+    expect(JSON.parse(await readFile(join(root, evidence!), "utf8"))).toMatchObject({ result: { isError: true, content: [{ text: expect.stringContaining('Use contractRevision "approval-v2" and criterionIds ["human_response"]') }] } });
     await session.close({ reason: "test" });
   });
 

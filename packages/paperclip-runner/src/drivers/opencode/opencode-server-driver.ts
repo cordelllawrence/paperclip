@@ -1070,6 +1070,11 @@ class OpenCodeHarnessSession implements HarnessSession {
   async #submitPrompt(prompt: string, reasoningMode: OpenCodeReasoningMode = this.#turnReasoningMode): Promise<void> {
     const [providerID, ...modelParts] = this.#model.split("/");
     const modelID = modelParts.join("/");
+    const contract = this.#taskEnvelope.completionContract;
+    const claim = { contractRevision: contract.revision, criterionIds: contract.criteria.map(c => c.id) };
+    const system = this.#sendFullContext
+      ? this.#systemInstructions
+      : this.#systemInstructions + "\nCurrent completionClaim contract (include each criterionId once in criteria): " + JSON.stringify(claim);
     await api(
       this.#fetch,
       this.#runtime,
@@ -1091,10 +1096,10 @@ class OpenCodeHarnessSession implements HarnessSession {
           ...(providerID === "openrouter"
             ? { variant: reasoningMode === "disabled" ? "paperclip-no-reasoning" : "paperclip-default" }
             : {}),
-          // Keep question enabled in the isolated config. OpenCode 1.18.32
+          // Keep permissions in the isolated config. OpenCode 1.18.32
           // turns a prompt's deprecated `tools` map into replacement session
           // permissions, so a sparse override here discards the session policy.
-          system: this.#systemInstructions,
+          system,
           parts: [{ type: "text", text: prompt }],
         }),
       },
@@ -1143,7 +1148,7 @@ class OpenCodeHarnessSession implements HarnessSession {
     }, { turnId });
     this.#settlePendingRuntimeRequestsForTurn(turnId);
     this.#emit("turn.failed", { status: "failed", providerTerminalObserved: false, error: { code: stall.code, message,
-      ...(stall.code === "opencode_repeated_document_rejection" ? { retryable: false } : {}) } }, { turnId });
+      ...((stall.code === "opencode_repeated_document_rejection" || stall.code === "opencode_repeated_contract_rejection") ? { retryable: false } : {}) } }, { turnId });
     this.#terminalTurns.set(turnId, canonicalJson({ status: "failed" }));
     this.#activeTurnId = null;
     void api(this.#fetch, this.#runtime, `/session/${encodeURIComponent(this.#providerSessionId)}/abort`, { method: "POST" }, 3_000).catch(() => undefined);
@@ -1743,11 +1748,12 @@ class OpenCodeHarnessSession implements HarnessSession {
       kind: "dynamicToolCall", item: { type: "tool_result", id: itemId, tool_use_id: itemId, is_error: true, error: redact(error) },
     }, { turnId, itemId });
     // BEGIN rejection guard
-    if (!/^Exploration (ended|limit reached)\./.test(error)) {
+    const documentWait = call.tool === PRP_COMPLETION_TOOL_NAME && error.startsWith("A document edit failed or is pending.");
+    if (!documentWait && !/^Exploration (ended|limit reached)\./.test(error)) {
       this.#capDenials.ids.clear();
       return;
     }
-    const key = canonicalJson([call.tool, call.arguments]);
+    const key = documentWait ? "unresolved_document" : canonicalJson([call.tool, call.arguments]);
     if (this.#capDenials.turnId !== turnId || this.#capDenials.key !== key || !this.#capDenials.ids.size)
       this.#capDenials = { turnId, key, ids: new Set() };
     const streak = this.#capDenials;
@@ -1766,8 +1772,10 @@ class OpenCodeHarnessSession implements HarnessSession {
       }
       this.#liveness.clear(turnId);
       this.#failStalledTurn(turnId, {
-        code: "opencode_repeated_exploration_denial", retryAttempts: 3, silentMs: 0,
-        message: "Three identical exploration requests were denied. Review the task context or tool budget before retrying.",
+        code: documentWait ? "opencode_repeated_document_rejection" : "opencode_repeated_exploration_denial",
+        retryAttempts: 3, silentMs: 0,
+        message: documentWait ? "Completion was rejected three times for the same document requirement. Save and verify the edit before retrying."
+          : "Three identical exploration requests were denied. Review the task context or tool budget before retrying.",
       });
     }, 350).unref();
     // END rejection guard
@@ -1835,6 +1843,7 @@ class OpenCodeHarnessSession implements HarnessSession {
           throw new Error(
             "Semantic result disposition does not match the terminal tool",
           );
+        const expectedIds = this.#taskEnvelope.completionContract.criteria.map((criterion) => criterion.id);
         if (
           validation.result.completionClaim.contractRevision !==
           this.#taskEnvelope.completionContract.revision
@@ -1842,10 +1851,9 @@ class OpenCodeHarnessSession implements HarnessSession {
           // Name the expected revision so the provider can repair its claim
           // in this turn, as the criteria error below does.
           throw new Error(
-            `Semantic result completion contract revision does not match. Use contractRevision ${JSON.stringify(this.#taskEnvelope.completionContract.revision)}.`,
+            `Semantic result completion contract revision does not match. Use contractRevision ${JSON.stringify(this.#taskEnvelope.completionContract.revision)} and criterionIds ${JSON.stringify(expectedIds)}.`,
           );
         }
-        const expectedIds = this.#taskEnvelope.completionContract.criteria.map((criterion) => criterion.id);
         const receivedIds = validation.result.completionClaim.criteria.map((criterion) => criterion.criterionId);
         if (receivedIds.length !== expectedIds.length || new Set(receivedIds).size !== receivedIds.length || receivedIds.some((id) => !expectedIds.includes(id))) {
           // Reject at the tool boundary so the provider can repair its claim.
@@ -1908,10 +1916,11 @@ class OpenCodeHarnessSession implements HarnessSession {
         };
       } catch (error) {
         const reason = error instanceof Error ? error.message : "";
+        const contractMismatch = /^Semantic result (?:completion contract revision does not match|criteria must contain exactly)/.test(reason);
         // Compare the controller's unmet requirement, not the generated summary.
         // Only consecutive finish attempts count. A repair or block stays available.
         if (tool === PRP_COMPLETION_TOOL_NAME && !(error instanceof OpenCodeStoppedToolError) &&
-            /^(?:The assignee must save a nonempty task document|A document write failed or its current revision could not be verified|Verify the requested sibling edit)/.test(reason)) {
+            (contractMismatch || /^(?:The assignee must save a nonempty task document|A document write failed or its current revision could not be verified|Verify the requested sibling edit)/.test(reason))) {
           const prior = this.#finishDenial;
           this.#finishDenial = { turnId, reason,
             count: prior?.turnId === turnId && prior.reason === reason ? prior.count + 1 : 1 };
@@ -1933,8 +1942,10 @@ class OpenCodeHarnessSession implements HarnessSession {
             !this.#pendingRuntimeRequests.size && !this.#runningNativeToolParts.size) {
           this.#liveness.clear(turnId);
           this.#failStalledTurn(turnId, {
-            code: "opencode_repeated_document_rejection", silentMs: 0, retryAttempts: this.#finishDenial.count,
-            message: "Completion was rejected three times for the same document requirement. " + reason,
+            code: contractMismatch ? "opencode_repeated_contract_rejection" : "opencode_repeated_document_rejection",
+            silentMs: 0, retryAttempts: this.#finishDenial.count,
+            message: contractMismatch ? "Three attempts failed the same completion contract check. " + reason
+              : "Completion was rejected three times for the same document requirement. " + reason,
           });
         }
         throw error;

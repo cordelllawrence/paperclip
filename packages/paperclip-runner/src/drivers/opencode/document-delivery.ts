@@ -39,6 +39,31 @@ export class DocumentDelivery {
   private readonly versions = new Map<string, string>();
   private readonly failed = new Set<string>();
   private pending = 0;
+  private readonly repairVersions = new Map<string, string>();
+  private readonly rejectedFinishes = new Set<string>();
+
+  noteRead(tool: string, args: unknown, result: unknown) {
+    if (!this.failed.size || (tool !== "read_document" && tool !== "read_task_document")) return;
+    const target = documentTarget("write_document", args);
+    if (!target || !this.failed.has(target)) return;
+    const value = receipt(result);
+    const doc = value?.document ?? value?.data;
+    if (record(doc) && typeof doc.latestRevisionId === "string" &&
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(doc.latestRevisionId)) {
+      this.repairVersions.set(target, doc.latestRevisionId);
+    }
+  }
+
+  finishError(callId: string) {
+    if (this.rejectedFinishes.size < 3) this.rejectedFinishes.add(callId);
+    const revision = this.failed.size === 1 ? this.repairVersions.get([...this.failed][0]!) : undefined;
+    const repair = revision
+      ? 'Merge your changes with the document you read and save with baseRevisionId "' + revision + '".'
+      : "Read the latest revision and retry with latestRevisionId as baseRevisionId.";
+    return "A document edit failed or is pending. " + repair + (this.rejectedFinishes.size >= 3
+      ? " Stop retrying finish. If you cannot verify the save, use paperclip_block and report the failed edit."
+      : " If unable to save, use paperclip_block.");
+  }
 
   enable(name: string, schema: Record<string, unknown>) {
     const cursor = cursors.get(name);
@@ -60,7 +85,7 @@ export class DocumentDelivery {
 
   rejected(tool: string, input: unknown) {
     const target = documentTarget(tool, input);
-    if (target) this.failed.add(target);
+    if (target) { this.repairVersions.delete(target); this.failed.add(target); }
   }
 
   unresolved() {
@@ -77,7 +102,11 @@ export class DocumentDelivery {
       return result;
     } finally {
       this.pending--;
-      if (saved) this.failed.delete(target);
+      this.repairVersions.delete(target);
+      if (saved) {
+        this.failed.delete(target);
+        this.rejectedFinishes.clear();
+      }
       else this.failed.add(target);
     }
   }

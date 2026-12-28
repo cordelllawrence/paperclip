@@ -486,7 +486,7 @@ async function handleRequest(
   const disposition = tool === PRP_COMPLETION_TOOL_NAME && isRecord(received) ? received.reportedWorkDisposition : null;
   const variantError = disposition === "blocked" ? "Use paperclip_block to report blocked work."
     : disposition === "done" && !context.calls.has(callId) && context.documents.unresolved()
-    ? "A document edit failed or is pending. Read the latest revision and retry with latestRevisionId as baseRevisionId, or use paperclip_block."
+    ? context.documents.finishError(callId)
     : (tool === "write_document" || tool === "write_task_document") &&
     isRecord(received) && received.baseRevisionId != null &&
     (typeof received.baseRevisionId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(received.baseRevisionId))
@@ -561,6 +561,7 @@ async function handleRequest(
       writeRpc(response, id, { isError: true, content: [{ type: "text", text: safeJson(result.content) }] });
       return;
     }
+    if (!existing) context.documents.noteRead(tool, args, result);
     const stopped = result instanceof OpenCodeStoppedToolResult ? result : null;
     const raw = safeJson(stopped ? stopped.content : result);
     const text = context.compact && !stopped ? context.documents.format(tool, args, raw) : raw;
