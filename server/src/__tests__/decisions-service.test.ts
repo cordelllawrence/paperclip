@@ -436,6 +436,29 @@ describePg("decisionService", () => {
     expect(await db.select().from(issueComments).where(eq(issueComments.issueId, targetIssueId))).toHaveLength(0);
   });
 
+  it("preserves finished descendants and cancels active grandchildren even when work finishes during review", async () => {
+    const childId = randomUUID(), grandchildId = randomUUID(), cancelledId = randomUUID();
+    const task = { companyId, responsibleUserId: decidedByUserId, parentId: targetIssueId };
+    await db.insert(issues).values([
+      { ...task, id: childId, title: "Deliverable", status: "todo" },
+      { ...task, id: cancelledId, title: "Already stopped", status: "cancelled" },
+      { ...task, id: grandchildId, title: "Follow-up", status: "blocked", parentId: childId },
+    ]);
+    const created = await service().create({
+      companyId, actor: agentActor(), agentId, runId, title: "Cancel remaining work?", body: "Body",
+      options: [{ id: "cancel", label: "Cancel", style: "destructive", effects: [{
+        type: "cancel_issue_tree", targetIssueId, staleness: "strict", reasonComment: "Campaign ended",
+      }] }],
+    });
+    const completedAt = new Date();
+    await db.update(issues).set({ status: "done", completedAt }).where(eq(issues.id, childId));
+    const result = await service().decide({ id: created.id, optionId: "cancel", decidedByUserId, userActor: boardActor() });
+    expect(result.executions[0]).toMatchObject({ status: "executed",
+      result: { cancelledIssueIds: [grandchildId, targetIssueId] } });
+    expect((await db.select().from(issues).where(eq(issues.id, childId)))[0]).toMatchObject({ status: "done", completedAt });
+    expect((await db.select().from(issues).where(eq(issues.id, grandchildId)))[0]?.status).toBe("cancelled");
+  });
+
   it("bounds cyclic issue traversal for snapshots and cancel-tree execution", async () => {
     const childId = randomUUID();
     await db.insert(issues).values({ id: childId, companyId, title: "Cycle child", status: "todo", priority: "medium",

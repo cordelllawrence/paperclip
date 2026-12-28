@@ -568,7 +568,12 @@ export function decisionService(db: Db, options: DecisionServiceOptions) {
           return finish("failed", "invalid_signed_cancellation_scope", { reason: "invalid_signed_cancellation_scope" });
         }
         const referencedIds = new Set([...directReferencedIds, ...(cancellationDescendantIds ?? [])]);
-        const referencedIssues = await tx.select().from(issues).where(and(eq(issues.companyId, decision.companyId), inArray(issues.id, [...referencedIds])));
+        const references = tx.select().from(issues).where(and(eq(issues.companyId, decision.companyId), inArray(issues.id, [...referencedIds])));
+        // A descendant can finish while the board reviews the proposal. Keep
+        // the signed scope for authorization, then cancel only remaining work.
+        const referencedIssues = effect.type === "cancel_issue_tree"
+          ? await references.orderBy(issues.id).for("update")
+          : await references;
         if (referencedIssues.length !== referencedIds.size) return finish("failed", "invalid_effect_reference", { reason: "invalid_effect_reference" });
         const target = referencedIssues.find((item) => item.id === effect.targetIssueId)!;
         const originActor: AuthorizationActor = { type: "agent", agentId: decision.originAgentId, companyId: decision.companyId,
@@ -670,7 +675,10 @@ export function decisionService(db: Db, options: DecisionServiceOptions) {
             idempotencyKey: `decision-effect:${decision.id}:${effectIndex}` });
           result = { issueId: created.id };
         } else {
-          const cancelled = [target.id, ...cancellationDescendantIds!].reverse();
+          const closed = new Set(referencedIssues
+            .filter(item => item.status === "done" || item.status === "cancelled").map(item => item.id));
+          if (closed.has(target.id)) return finish("skipped", "target_changed", { reason: "target_changed" });
+          const cancelled = [target.id, ...cancellationDescendantIds!].filter(id => !closed.has(id)).reverse();
           for (const id of cancelled) {
             await svc.update(
               id,
