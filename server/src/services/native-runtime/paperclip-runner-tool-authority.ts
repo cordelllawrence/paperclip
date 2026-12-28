@@ -48,7 +48,7 @@ import { createCostEventInTransaction } from "../costs.js";
 import { withOperationAccountingTransaction } from "../accounting-transaction.js";
 import { nativeRunKeyScope, nativeSkillTestToolAllowed, assertNativeSkillTestTool } from "./native-skill-test-scope.js";
 import { notifyIssueAttentionRetentionWork } from "../retention-work-notifications.js";
-import { requiredQualityReviewSchema, type RequestCheckboxConfirmationOption } from "@paperclipai/shared";
+import { isUuidLike, requiredQualityReviewSchema, type RequestCheckboxConfirmationOption } from "@paperclipai/shared";
 import { priorRecoveryApiReceipt } from "../recovery-effect-receipts.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../delivery-work-notifications.js";
 import { skillAccessService } from "../skill-access.js";
@@ -3566,7 +3566,7 @@ export class PaperclipRunnerToolAuthority {
       || input.priority === "medium" || input.priority === "low"
       ? input.priority
       : "medium";
-    const blockedByIssueIds = Array.isArray(input.blockedByTaskIds)
+    const blockerRefs = Array.isArray(input.blockedByTaskIds)
       ? input.blockedByTaskIds.map(requiredString)
       : [];
     const kvLabels = normalizeRunnerKvLabelsInput(input.kvLabels);
@@ -3771,6 +3771,7 @@ export class PaperclipRunnerToolAuthority {
           },
         };
       }
+      const blockedByIssueIds = await this.#resolveBlockers(tx, context, blockerRefs);
       const resolvedChannel = authorizedChannel
         ? await materializeRunnerTaskChannel(tx, this.binding.companyId, channelActor, authorizedChannel)
         : null;
@@ -4303,18 +4304,47 @@ export class PaperclipRunnerToolAuthority {
     return { ...record(result), ...(replayed ? { status: replayStatus, monitor: replayMonitor } : {}), replayed };
   }
 
+  // Resolve inside the mutation, after receipt lookup. Replays must not reinterpret
+  // an identifier or change the fingerprint of the caller's original arguments.
+  async #resolveBlockers(tx: Db, context: ContextAccessSource, refs: string[]): Promise<string[]> {
+    if (!refs.length) return [];
+    // Preserve PostgreSQL's braced and compact UUID spellings so the
+    // onboarding parent and cycle guards see the same canonical IDs.
+    const normalized = refs.map(ref => {
+      const value = ref.startsWith("{") && ref.endsWith("}") ? ref.slice(1, -1) : ref;
+      if (!/^(?:[0-9a-f]{4}-?){7}[0-9a-f]{4}$/i.test(value)) return ref;
+      return value.replaceAll("-", "").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+    });
+    const identifiers = [...new Set(normalized.filter(ref => !isUuidLike(ref)).map(ref => ref.toUpperCase()))];
+    const rows = identifiers.length
+      ? await tx.select({ id: issues.id, identifier: issues.identifier }).from(issues).where(and(
+          eq(issues.companyId, this.binding.companyId), inArray(issues.identifier, identifiers),
+        ))
+      : [];
+    // issues.identifier is unique. A missing or inaccessible reference rejects
+    // the entire replacement, never silently dropping existing dependencies.
+    const byIdentifier = new Map(rows.map(row => [row.identifier, row.id]));
+    const unavailable = () => new Error(
+      "Dependency task unavailable. Use a readable task UUID or issue identifier from this company.",
+    );
+    const ids = [...new Set(normalized.map(ref => {
+      const id = isUuidLike(ref) ? ref.toLowerCase() : byIdentifier.get(ref.toUpperCase());
+      if (!id) throw unavailable();
+      return id;
+    }))];
+    const readable = await readableNativeTaskContextIssueIds(tx, this.#contextAccess(context), ids);
+    if (ids.some(id => !readable.has(id))) throw unavailable();
+    return ids;
+  }
+
   async #setDependencies(input: Record<string, unknown>): Promise<unknown> {
     const idempotencyKey = requiredString(input.idempotencyKey);
     if (!Array.isArray(input.blockedByTaskIds)) {
       throw new Error("paperclip_runner_tool_input_invalid");
     }
-    const blockedByIssueIds = input.blockedByTaskIds.map(requiredString);
+    const blockerRefs = input.blockedByTaskIds.map(requiredString);
     return this.#withMutationReceipt("set_dependencies", idempotencyKey, input, async (tx, context) => {
-      if (this.binding.museRuntime) for (const issueId of blockedByIssueIds) {
-        const decision = await authorizationService(tx).decide({ actor: this.#privacyActor(context.run), action: "issue:read",
-          resource: { type: "issue", companyId: this.binding.companyId, issueId } });
-        if (!decision.allowed) throw forbidden("Dependency task is unavailable");
-      }
+      const blockedByIssueIds = await this.#resolveBlockers(tx, context, blockerRefs);
       const updated = await issueService(tx).update(this.binding.issueId, {
         blockedByIssueIds,
         actorAgentId: this.binding.agentId,

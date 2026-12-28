@@ -2339,6 +2339,57 @@ describe("PaperclipRunnerToolAuthority", () => {
     }
   });
 
+  it("resolves blocker references on creation and replacement, including UUID aliases and replay", async () => {
+    const authority = new PaperclipRunnerToolAuthority(db, { companyId, agentId, issueId, runId, workMode: "standard" });
+    const id = randomUUID();
+    await db.insert(issues).values({ companyId, id, identifier: "RNT-710", title: "Dependency" });
+    const set = (blockedByTaskIds: string[], key = randomUUID()) => authority.execute({
+      tool: "set_dependencies", callId: randomUUID(), arguments: { idempotencyKey: key, blockedByTaskIds },
+    });
+    const key = randomUUID();
+    const refs = ["RNT-710", id];
+    await expect(set(refs, key)).resolves.toMatchObject({ entityRefs: [issueId, id] });
+    await expect(issueService(db).getRelationSummaries(issueId)).resolves.toMatchObject({
+      blockedBy: [expect.objectContaining({ id })],
+    });
+    await set([]);
+    await set(refs, key);
+    await expect(issueService(db).getRelationSummaries(issueId)).resolves.toMatchObject({ blockedBy: [] });
+    const result = await authority.execute({
+      tool: "create_task", callId: randomUUID(), arguments: {
+        idempotencyKey: randomUUID(), title: "Dependent child", blockedByTaskIds: ["rnt-710"],
+      },
+    }) as { task: { id: string } };
+    await expect(issueService(db).getRelationSummaries(result.task.id)).resolves.toMatchObject({
+      blockedBy: [expect.objectContaining({ id })],
+    });
+    await db.delete(issues).where(eq(issues.id, result.task.id));
+    await db.delete(issues).where(eq(issues.id, id));
+  });
+
+  it("rejects unavailable blocker references atomically without disclosing the reason", async () => {
+    const authority = new PaperclipRunnerToolAuthority(db, { companyId, agentId, issueId, runId, workMode: "standard" });
+    const id = randomUUID(), hidden = randomUUID(), foreign = randomUUID(), other = randomUUID();
+    await db.insert(companies).values({ id: other, name: "Other company", issuePrefix: "EXT" });
+    await db.insert(issues).values([
+      { companyId, id, identifier: "RNT-720", title: "Visible" },
+      { companyId, id: hidden, identifier: "RNT-721", title: "Hidden", hiddenAt: new Date() },
+      { companyId: other, id: foreign, identifier: "EXT-1", title: "Foreign" },
+    ]);
+    for (const ref of ["RNT-99999", "RNT-721", hidden, "EXT-1", foreign, "invalid"]) {
+      for (const tool of ["create_task", "set_dependencies"]) {
+        await expect(authority.execute({ tool, callId: randomUUID(), arguments: {
+          idempotencyKey: randomUUID(), ...(tool === "create_task" ? { title: "Rejected child" } : {}),
+          blockedByTaskIds: [id, ref],
+        } })).rejects.toThrow(/^Dependency task unavailable/);
+      }
+    }
+    await expect(issueService(db).getRelationSummaries(issueId)).resolves.toMatchObject({ blockedBy: [] });
+    expect(await db.select().from(issues).where(eq(issues.title, "Rejected child"))).toHaveLength(0);
+    await db.delete(issues).where(inArray(issues.id, [id, hidden, foreign]));
+    await db.delete(companies).where(eq(companies.id, other));
+  });
+
   it("creates ordinary children, preserves blockers, and deduplicates across runs", async () => {
     const wakes: Array<{ agentId: string; options: Record<string, unknown> }> =
       [];
