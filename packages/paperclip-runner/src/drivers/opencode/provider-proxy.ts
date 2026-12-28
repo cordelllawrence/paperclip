@@ -1,3 +1,4 @@
+import { guardFinishStream } from "./finish-stream.js";
 import { modelProfile } from "./model-profile.js";
 import { localReasoning } from "./local-reasoning.js";
 import { selectLookupHistory, shortenLookupInstructions } from "./lookup-instructions.js";
@@ -534,6 +535,10 @@ export async function startOpenCodeProviderProxy(
   environment: NodeJS.ProcessEnv,
   onServed?: (served: UpstreamServed | null) => void,
   secretValues: readonly string[] = [],
+  completion?: {
+    current: () => { revision: string; criteria: readonly { id: string }[] } | undefined;
+    onCutoff?: () => void;
+  },
 ): Promise<OpenCodeProviderProxy> {
   const profile = modelProfile(route, model, environment);
   const policy = await routingConfig(environment);
@@ -652,6 +657,18 @@ export async function startOpenCodeProviderProxy(
         if (profile?.compactDocumentTasks) compactTaskRequest(payload);
         if (profile || tools) body = Buffer.from(JSON.stringify(payload), "utf8");
       }
+      // A retained process may now serve a different assignment. Only annotate
+      // the already advertised tool, without changing its schema or authority.
+      const finish = profile && Array.isArray(payload.tools)
+        ? payload.tools.find(tool => tool?.function?.name === "paperclip_finish")?.function : undefined;
+      const contract = finish ? completion?.current() : undefined;
+      if (contract && typeof finish.description === "string") {
+        const ids = contract.criteria.map(criterion => criterion.id);
+        finish.description += " Use contractRevision " + JSON.stringify(contract.revision)
+          + " and exactly these criterionIds once each: " + JSON.stringify(ids)
+          + ". Do not invent IDs for subtasks. Omit artifactRef when absent. Return only JSON arguments.";
+        body = Buffer.from(JSON.stringify(payload), "utf8");
+      }
       // Keep OpenCode's unreadable-media notice attributed to the tool result.
       if (matched.rewriteUnsupportedToolMedia && attributeUnsupportedToolMedia(payload)) {
         body = Buffer.from(JSON.stringify(payload), "utf8");
@@ -699,9 +716,16 @@ export async function startOpenCodeProviderProxy(
         }
         response.writeHead(status, headers);
         const counter = metered.counter();
+        let cutoff = false;
+        const source = finish && matched.upstreamSuffix === "/chat/completions" && payload.stream === true
+          && status === 200 && !headers["content-encoding"] && /^text\/event-stream\b/i.test(headers["content-type"] ?? "")
+          ? guardFinishStream(upstream, () => {
+              cutoff = true;
+              try { completion?.onCutoff?.(); } catch { /* Telemetry is optional. */ }
+            }) : upstream;
         if (onServed && status >= 200 && status < 300) {
           await pipeline(
-            upstream,
+            source,
             counter,
             createUpstreamServedTap({
               contentType: headers["content-type"],
@@ -713,9 +737,9 @@ export async function startOpenCodeProviderProxy(
             response,
           );
         } else {
-          await pipeline(upstream, counter, response);
+          await pipeline(source, counter, response);
         }
-        responseCompleted = true;
+        responseCompleted = !cutoff;
       } finally {
         metered.end(responseCompleted);
         try {

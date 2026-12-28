@@ -106,3 +106,14 @@ to the string "0" in the agent environment (adapterConfig.env in an agent
 update). Preserve existing environment entries. Remove the override to use
 the default in a new session. Chat and remote execution keep their existing
 behavior. Without request_human_input the runner keeps its original settings.
+
+### Completion calls
+
+On a matching profile the proxy adds the current contract revision and criterion IDs
+to the advertised `paperclip_finish` description. Validation still happens in Paperclip.
+For uncompressed Chat Completions event streams the proxy can stop a single malformed
+finish call when leaked closing tool markup precedes at least 128 consecutive digits
+outside a value or in a broken null field name. OpenCode receives the invalid arguments
+and can retry. This never records success. Multiple calls, unsupported frames and
+unmatched profiles pass through without this safeguard. The guard is independent of
+document compaction.

@@ -516,6 +516,7 @@ export class OpenCodeServerDriver implements HarnessDriver {
           },
           onRejectedCall: (call, error) => session?.observeRejectedToolCall(call, error),
           onUpstreamServed: (served) => session?.observeUpstreamServed(served),
+          currentContract: () => session?.currentContract(),
           dispatch: (call) => {
             if (session === null)
               throw new Error("OpenCode session is not ready for tool calls");
@@ -889,6 +890,10 @@ class OpenCodeHarnessSession implements HarnessSession {
       providerSessionId: this.#providerSessionId,
       displayId: this.#providerSessionId,
     };
+  }
+
+  currentContract() {
+    return this.#taskEnvelope.completionContract;
   }
 
   attachRun(input: { runId: string; completionContract?: { revision: string; criterionIds: readonly string[] } }): void {
@@ -3625,6 +3630,7 @@ async function startRuntime(input: {
   onStartupSpan?: (span: ProviderPerformanceSpan) => void;
   onRejectedCall?: OpenCodeMcpBridgeOptions["onRejectedCall"];
   onUpstreamServed?: (served: UpstreamServed | null) => void;
+  currentContract: () => CodexTaskEnvelope["completionContract"] | undefined;
   dispatch: (call: {
     tool: string;
     callId: string;
@@ -3741,6 +3747,10 @@ async function startRuntime(input: {
                 providerEnvironment,
                 input.onUpstreamServed,
                 custody?.values ?? [],
+                {
+                  current: input.currentContract,
+                  onCutoff: () => input.options.onDiagnostic?.("Stopped malformed finish arguments after a runaway numeric suffix."),
+                },
               )
               : null;
             cleanup.providerProxy = proxy;
