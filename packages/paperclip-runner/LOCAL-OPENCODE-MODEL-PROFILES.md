@@ -126,16 +126,7 @@ redirect notices or empty file matches hide the corresponding webfetch or
 glob tool on the next automatic selection. This cannot stop an existing
 batch or inspect history already removed by compaction.
 
-For optional public search, set PAPERCLIP_SEARXNG_URL on the **server** to a
-trusted SearXNG base URL without credentials, query or fragment. Enable JSON
-output on that service. Set PAPERCLIP_SEARXNG_AGENT_IDS to comma-separated
-agent UUIDs. Restart and start a new session. Remove either setting to disable.
-Only allow agents trusted to send public keywords to external search engines.
-The query leaves Paperclip. The tool does not enforce data loss prevention.
-The native authority checks agent scope and research policy at dispatch and
-returns at most six untrusted leads. Reviews, restricted runtimes, remote
-targets and nonstandard work modes are excluded. Paperclip-only tool filters
-may further restrict access.
+For optional search via the assigned MCP gateway see [the standalone example](../../tools/experimental/searxng-mcp/README.md).
 
 When Paperclip task questions are preferred and available, the build and
 plan agents explicitly deny the built-in question tool. Global permissions

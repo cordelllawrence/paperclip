@@ -2,6 +2,7 @@ import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import express from "express";
@@ -2346,6 +2347,69 @@ describeEmbeddedPostgres("tool gateway acceptance", () => {
       commandTemplateKey: localTool.templateKey,
       healthStatus: "ok",
     });
+  });
+
+  it("routes standalone public search through an assigned stdio connection and respects revocation", async () => {
+    const queries: string[] = [];
+    const search = createServer((req, res) => {
+      const url = new URL(req.url!, "http://localhost");
+      queries.push(url.searchParams.get("q") ?? "");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ results: [{ title: "Source", url: "https://example.org/" }] }));
+    });
+    await new Promise<void>(resolve => search.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = search.address();
+      if (!address || typeof address === "string") throw Error("No fixture port");
+      const script = new URL("../../../tools/experimental/searxng-mcp/server.mjs", import.meta.url);
+      const { publicSearchTool } = await import(script.href);
+      const company = await createCompany(db);
+      const agent = await createAgent(db, company.id);
+      const unprofiledAgent = await createAgent(db, company.id);
+      const { run } = await createIssueAndRun(db, company.id, agent.id);
+      const { run: unprofiledRun } = await createIssueAndRun(db, company.id, unprofiledAgent.id);
+      const localTool = await createLocalStdioMcpTool(db, company.id, {
+        applicationKey: "local-demo",
+        connectionName: "Search example",
+        toolName: publicSearchTool.name,
+        title: "Public search",
+      });
+      const expectedName = expectedConnectedToolName({
+        applicationKey: "local-demo",
+        connectionId: localTool.connection.id,
+        toolName: publicSearchTool.name,
+      });
+      await db.update(toolStdioCommandTemplates).set({
+        args: [fileURLToPath(script), "http://127.0.0.1:" + address.port], tools: [publicSearchTool],
+      }).where(eq(toolStdioCommandTemplates.templateKey, localTool.templateKey));
+      await db.update(toolCatalogEntries).set({ inputSchema: publicSearchTool.inputSchema })
+        .where(eq(toolCatalogEntries.id, localTool.catalogEntry.id));
+      const profile = await allowToolsForAgent(db, company.id, agent.id, []);
+      await db.insert(toolProfileEntries).values({
+        companyId: company.id,
+        profileId: profile.id,
+        selectorType: "catalog_entry",
+        effect: "include",
+        catalogEntryId: localTool.catalogEntry.id,
+      });
+
+      const gateway = createTestToolGatewayService(db, { runtimeSupervisor: { idleTtlMs: 10_000 } });
+      const session = await gateway.createSession({ companyId: company.id, agentId: agent.id, runId: run.id });
+      const unprofiledSession = await gateway.createSession({
+        companyId: company.id,
+        agentId: unprofiledAgent.id,
+        runId: unprofiledRun.id,
+      });
+
+      expect((await gateway.listToolsForSession(session.token)).map(t => t.name)).toContain(expectedName);
+      await expect(gateway.listToolsForSession(unprofiledSession.token)).resolves.toEqual([]);
+      const invoke = () => gateway.executeTool({ sessionToken: session.token, tool: expectedName, parameters: { query: "test query" } });
+      const result = await invoke();
+      expect(result).toMatchObject({status: "completed", result: {content: expect.stringContaining("example.org")}});
+      await db.update(toolConnections).set({ enabled: false }).where(eq(toolConnections.id, localTool.connection.id));
+      await expect(invoke()).rejects.toThrow();
+      expect(queries).toEqual(["test query"]);
+    } finally { search.closeAllConnections(); search.close(); }
   });
 
   describe("local stdio MCP protocol versions", () => {
