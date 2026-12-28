@@ -117,3 +117,27 @@ outside a value or in a broken null field name. OpenCode receives the invalid ar
 and can retry. This never records success. Multiple calls, unsupported frames and
 unmatched profiles pass through without this safeguard. The guard is independent of
 document compaction.
+
+### Search and task questions
+
+With PAPERCLIP_LIMIT_EXPLORATION=1 the Chat Completions proxy also checks
+paired built-in results since the last user message. Three consecutive short
+redirect notices or empty file matches hide the corresponding webfetch or
+glob tool on the next automatic selection. This cannot stop an existing
+batch or inspect history already removed by compaction.
+
+For optional public search, set PAPERCLIP_SEARXNG_URL on the **server** to a
+trusted SearXNG base URL without credentials, query or fragment. Enable JSON
+output on that service. Set PAPERCLIP_SEARXNG_AGENT_IDS to comma-separated
+agent UUIDs. Restart and start a new session. Remove either setting to disable.
+Only allow agents trusted to send public keywords to external search engines.
+The query leaves Paperclip. The tool does not enforce data loss prevention.
+The native authority checks agent scope and research policy at dispatch and
+returns at most six untrusted leads. Reviews, restricted runtimes, remote
+targets and nonstandard work modes are excluded. Paperclip-only tool filters
+may further restrict access.
+
+When Paperclip task questions are preferred and available, the build and
+plan agents explicitly deny the built-in question tool. Global permissions
+alone can be overridden by agent defaults. This preserves the Paperclip input
+path for required decisions. It does not authorize automatic approval.

@@ -1287,6 +1287,9 @@ describe("OpenCodeServerDriver", () => {
     const session = await driver.openSession({ runId: "scope", normalizedSessionId: "scope", workingDirectory: root });
     try {
       const config = JSON.parse(await readFile(join(root, "scope", "config", "opencode", "opencode.json"), "utf8"));
+      for (const agent of ["build", "plan"]) {
+        expect(config.agent?.[agent]?.permission?.question).toBe(enabled ? undefined : "deny");
+      }
       expect(config.tools.question).toBe(enabled);
       expect(config.permission.question).toBe(enabled ? "allow" : "deny");
     } finally { await session.close({ reason: "test" }); }

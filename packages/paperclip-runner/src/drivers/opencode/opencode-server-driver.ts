@@ -3704,6 +3704,7 @@ async function startRuntime(input: {
             ...tool,
             description: [
               tool.description,
+              "If optional research fails, use the supplied brief and omit unsupported claims. Do not ask the board to choose a research method unless explicitly required. Follow the task's manager consultation policy for internal conflicts. Preserve mandatory human approvals.",
               "Ask only for missing input or authorization required to finish. Make reversible choices within scope yourself. Once the requested work is saved, finish without asking about optional expansions.",
             ].filter(Boolean).join(" "),
           } : tool) : input.options.dynamicTools,
@@ -3882,6 +3883,12 @@ async function startRuntime(input: {
           },
         },
       },
+      // The built-in agents can override top-level question permissions.
+      // Keep Paperclip's durable input path available, including approvals.
+      ...(preferTaskQuestions ? { agent: {
+        build: { permission: { question: "deny" } },
+        plan: { permission: { question: "deny" } },
+      } } : {}),
       tools: {
         question: !preferTaskQuestions,
       },
