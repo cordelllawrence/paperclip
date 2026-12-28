@@ -174,4 +174,12 @@ describe("optimistic task Retry", () => {
     ));
     expect(container.querySelector('[data-testid="task-execution-retry"]')).not.toBeNull();
   });
+  it("shows the stopped dependency notice without retrying the parent", async () => {
+    await act(async () => root.render(<ExecutionBlockerNotice canRetry onRetry={vi.fn()}
+      presentation={{ intentId: null, responsibility: "user", state: "waiting_for_user", userAction: "unblock",
+        retryWait: { reason: "dependency_stopped", message: "Open the stopped task" },
+        canRetry: false, nextRetryAt: null, sourceRunIds: ["run"], observedRunId: "run" }} />));
+    expect(container.textContent).toContain("Open the stopped task");
+    expect(container.querySelector("button")).toBeNull();
+  });
 });

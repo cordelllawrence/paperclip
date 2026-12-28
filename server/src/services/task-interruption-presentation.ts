@@ -112,6 +112,7 @@ type ProjectionRun = Pick<typeof heartbeatRuns.$inferSelect,
   /** Due time of the native coordinator's own same-run resume, if one is pending. */
   nativeResumeAt?: Date | null;
   nativeDependencyWait?: boolean;
+  stoppedDependency?: boolean;
   /** When the native coordinator saved this run's terminal failure, if it did. */
   nativeFailedAt?: Date | null;
   /** When native recovery of this run's provider failure last moved, while that recovery is still undecided. */
@@ -514,6 +515,10 @@ function projectTaskInterruptionState(issue: ProjectionIssue, input: ProjectionS
         ? "Your work is saved. Paperclip is finishing shutdown."
         : "Paperclip couldn’t confirm shutdown. Your work is saved; continuation is paused." } };
   }
+  if (run.stoppedDependency && !system && !retryWait && !input.recoveryHandedToPerson && !input.question)
+    return { ...base, responsibility: "user", state: "waiting_for_user", userAction: "unblock", canRetry: false,
+      retryWait: { reason: "dependency_stopped",
+        message: "A required task’s run was stopped. Open the dependency and send a new message to continue it, or remove the dependency if the work is no longer required." } };
   if (run.nativeDependencyWait && !system && !retryWait && !input.recoveryHandedToPerson)
     return { ...base, state: "working", canRetry: false,
       retryWait: { reason: "dependency_blocked",

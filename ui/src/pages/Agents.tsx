@@ -1,3 +1,4 @@
+import { rosterActivity } from "./agent-activity";
 import { bindOrgLayout } from "@/lib/layout-flag";
 import { uiStyle } from "@/lib/ui-refresh";
 import { PrimaryAgentIndicator } from "@/components/primary-agent/PrimaryAgentPresentation";
@@ -449,7 +450,7 @@ export function Agents({ initialView = "list" }: { initialView?: AgentsView } = 
             liveCount={liveRun.liveCount}
           />
         )}
-        {showStatusBadge && <AgentStatusBadge status={agent.status} />}
+        {showStatusBadge && <AgentStatusBadge status={rosterActivity(agent.status, !!liveRun, runs?.length)} />}
       </div>
     );
   };

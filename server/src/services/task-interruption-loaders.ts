@@ -1,8 +1,10 @@
+import { isAcknowledgedNativeStop } from "./acknowledged-native-stop.js";
 import { runUndoneFrom } from "./message-undo.js";
 import { GIT_CACHE_RESTORATION_FAILED_CODE } from "./git-workspace-restoration.js";
 import { and, desc, eq, inArray, isNull, notExists, or, sql, type SQL } from "drizzle-orm";
 import { alias, union } from "drizzle-orm/pg-core";
 import {
+  agentWakeupRequests,
   connectionIntentDeliveries,
   heartbeatRuns,
   issueRecoveryActions,
@@ -737,7 +739,7 @@ export function deriveRecoveryActionViews(params: {
 export async function filterAdmittedNativeResumes(params: {
   db: Db;
   companyId: string;
-  resumeCandidates: Array<{ id: string; nativeResumeAt: Date | null; nativeDependencyWait?: boolean }>;
+  resumeCandidates: Array<{ id: string; nativeResumeAt: Date | null; nativeDependencyWait?: boolean; stoppedDependency?: boolean }>;
   awaitsExactRemoteResume: (
     issue: Pick<typeof issues.$inferSelect, "status" | "executionRunId">,
     run: Pick<typeof heartbeatRuns.$inferSelect, "id" | "processPid" | "processGroupId">,
@@ -762,6 +764,7 @@ export async function filterAdmittedNativeResumes(params: {
   const runById = new Map(fullRuns.map((run) => [run.id, run]));
   const coordinatorByRun = new Map(coordinators.map((row) => [row.runId, row]));
   const issueById = new Map(issueRows.map((row) => [row.id, row]));
+  const dependencies = new Map<string, string[]>();
   for (let start = 0; start < resumeCandidates.length; start += 4) {
     await Promise.all(resumeCandidates.slice(start, start + 4).map(async (candidate) => {
       const run = runById.get(candidate.id);
@@ -770,11 +773,30 @@ export async function filterAdmittedNativeResumes(params: {
       const admitted = run && issue && coordinator
         && (awaitsExactRemoteResume(issue, run, coordinator)
           || await readNativeSessionResumptionAdmission(db, { issue, run, coordinator }).catch(() => null));
-      if (admitted === "dependency_blocked" && issue?.executionRunId === candidate.id) {
-        candidate.nativeDependencyWait = true;
-      }
-      if (!admitted || admitted === "dependency_blocked") candidate.nativeResumeAt = null;
+      if (admitted && typeof admitted === "object" && "blockerIds" in admitted) {
+        if (issue?.executionRunId === candidate.id) {
+          candidate.nativeDependencyWait = true;
+          dependencies.set(candidate.id, admitted.blockerIds);
+        }
+        candidate.nativeResumeAt = null;
+      } else if (!admitted) candidate.nativeResumeAt = null;
     }));
+  }
+  // An intentional Stop must never enqueue a replacement run. Surface it to
+  // the waiting parent only while the same assignee has no successor work.
+  const ids = [...new Set([...dependencies.values()].flat())];
+  if (!ids.length) return;
+  const candidates = await db.select({ id: issues.id, owner: issues.assigneeAgentId }).from(issues)
+    .where(and(eq(issues.companyId, companyId), inArray(issues.id, ids), eq(issues.status, "in_progress"),
+      notExists(db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
+        eq(agentWakeupRequests.companyId, companyId), isNull(agentWakeupRequests.finishedAt),
+        sql`${agentWakeupRequests.payload}->>'issueId' = ${issues.id}::text`)))));
+  const owners = new Map(candidates.map(row => [row.id, row.owner]));
+  const latest = await loadLatestInterruptionRuns(db, companyId, [...owners.keys()]);
+  const stopped = new Set(latest.filter(run => run.runtimeMode === "native" && run.nativeIssueId === run.issueId
+    && run.agentId && owners.get(run.issueId) === run.agentId && run.companyId === companyId && isAcknowledgedNativeStop({ ...run, companyId })).map(run => run.issueId));
+  for (const candidate of resumeCandidates) {
+    if (dependencies.get(candidate.id)?.some(id => stopped.has(id))) candidate.stoppedDependency = true;
   }
 }
 

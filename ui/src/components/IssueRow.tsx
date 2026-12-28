@@ -245,7 +245,12 @@ export function IssueRow({
     : recoveryAction && !requiresExecutionReconciliation(recoveryAction.cause)
     ? renderRecoveryChip(recoveryAction, selected, { scheduledRetry: issue.scheduledRetry ?? null })
     : null;
-  const parkedBlockerIndicator = hasAssignedBacklogBlocker(issue.blockedBy) ? (
+  const wait = issue.interruption?.retryWait;
+  const parkedBlockerIndicator = wait?.reason === "dependency_stopped" || wait?.reason === "dependency_blocked" ? (
+    <Badge variant="outline" className="ml-1.5" title={wait.message}>
+      {wait.reason === "dependency_stopped" ? "Dependency stopped" : "Waiting on dependencies"}
+    </Badge>
+  ) : hasAssignedBacklogBlocker(issue.blockedBy) ? (
     <Badge variant="outline"
       data-testid="issue-row-parked-blocker"
       className={`[&>svg]:size-2.5 ml-1.5 gap-0.5 ${uiStyle("border-amber-500/60 bg-amber-500/15 text-(length:--text-nano) text-amber-700 dark:text-amber-300", "border-warning/30 bg-warning-surface text-(length:--text-nano) text-warning")}`}

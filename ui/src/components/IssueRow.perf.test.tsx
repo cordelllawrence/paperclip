@@ -167,6 +167,16 @@ describe("IssueRow and IssueColumns lazy hover tooltips", () => {
     }
   });
 
+  it("distinguishes a stopped dependency on the task list", async () => {
+    const issue = makeIssue({ interruption: { intentId: null, responsibility: "user", state: "waiting_for_user",
+      userAction: "unblock", canRetry: false, nextRetryAt: null, sourceRunIds: ["run"], observedRunId: "run",
+      retryWait: { reason: "dependency_stopped", message: "Open the dependency" } } });
+    await act(async () => root.render(<QueryClientProvider client={client}><MemoryRouter><TooltipProvider>
+      <IssueRow issue={issue} presentation="task" appearance="refreshed" stableLayout />
+    </TooltipProvider></MemoryRouter></QueryClientProvider>));
+    expect(container.textContent).toContain("Dependency stopped");
+  });
+
   it("mounts zero Radix tooltip triggers for refreshed IssueRow until non-touch pointer enter or focus", async () => {
     const issue = makeIssue({
       activeRecoveryAction: {

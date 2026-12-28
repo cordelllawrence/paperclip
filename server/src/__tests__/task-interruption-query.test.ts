@@ -93,6 +93,23 @@ describe.skipIf(!support.supported)("task interruption latest run query", () => 
       expect(JSON.stringify(view)).not.toContain(child.id);
       expect(JSON.stringify(view)).not.toContain(child.title);
     }
+    const stoppedId = randomUUID();
+    await db.update(issues).set({ status: "in_progress", assigneeAgentId: agentId }).where(eq(issues.id, child.id));
+    await db.insert(heartbeatRuns).values({ id: stoppedId, companyId, agentId, nativeIssueId: child.id,
+      scopeKind: "issue", status: "cancelled", runtimeMode: "native", finishedAt: new Date(),
+      resultJson: { cancelledByActorType: "user", cancelledByUserId: "board",
+        nativeCancellation: { schema: "paperclip.native-cancellation.v1", companyId, runId: stoppedId, issueId: child.id,
+          scope: "run", reasonCode: "cancellation_run_only", dispatchState: "acknowledged", dispatched: true,
+          intentAuditId: randomUUID(), acknowledgementAuditId: randomUUID() } } });
+    const stopped = await taskInterruptionPresentation(db, parent);
+    expect(stopped).toMatchObject({ responsibility: "user", state: "waiting_for_user", userAction: "unblock",
+      canRetry: false, retryWait: { reason: "dependency_stopped" } });
+    expect(JSON.stringify(stopped)).not.toContain(child.id);
+    expect(JSON.stringify(stopped)).not.toContain(child.title);
+    await db.insert(heartbeatRuns).values({ id: randomUUID(), companyId, agentId, nativeIssueId: child.id,
+      scopeKind: "issue", status: "running", runtimeMode: "native" });
+    expect(await taskInterruptionPresentation(db, parent)).toMatchObject({ state: "working",
+      retryWait: { reason: "dependency_blocked" } });
     await db.update(issues).set({ status: "done" }).where(eq(issues.id, child.id));
     expect(await taskInterruptionPresentation(db, parent)).toMatchObject({ state: "failed", canRetry: true });
   });

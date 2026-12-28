@@ -1,3 +1,5 @@
+import { rosterActivity } from "./agent-activity";
+import { useCompanyLiveRunsQuery } from "../hooks/useCompanyLiveRunsQuery";
 import { AdapterMark } from "@/components/AdapterMark";
 import { models as claudeModels } from "@paperclipai/adapter-claude-local";
 import { models as codexModels } from "@paperclipai/adapter-codex-local";
@@ -183,6 +185,8 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, mat
     if (!embedded) setBreadcrumbs([{ label: "Org Chart" }]);
   }, [embedded, setBreadcrumbs]);
 
+  const { data: rosterRuns } = useCompanyLiveRunsQuery(selectedCompanyId);
+  const liveAgents = useMemo(() => new Set(rosterRuns?.map(run => run.agentId)), [rosterRuns]);
   const [tasksVisible, setShowTasks] = useState(simulateTasks);
   const showTasks = enableTaskLayer && tasksVisible;
   const taskRunsQuery = useQuery({
@@ -599,7 +603,7 @@ export function OrgChart({ orgTree: providedOrgTree, agents: providedAgents, mat
             const modelLabel = (modelLabels.get(model) ?? model.split("/").pop() ?? model)
               .replace(/^(?:Claude|Codex)\s+/i, "");
             const effort = agent ? readComposerRunSettings({ adapterConfig: agent.adapterConfig }, agent.adapterType).effort : null;
-            const status = (agent?.status ?? node.status).replace(/_/g, " ");
+            const status = rosterActivity(agent?.status ?? node.status, liveAgents.has(node.id), rosterRuns?.length).replace(/_/g, " ");
             const statusLabel = status === "active" ? "Idle" : status.charAt(0).toUpperCase() + status.slice(1);
             const starPending = membershipMutation.isPending && membershipMutation.variables?.resourceId === node.id;
             const openAgent = () => navigate(agent ? agentUrl(agent) : `/agents/${node.id}`);

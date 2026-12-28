@@ -149,8 +149,9 @@ export function ExecutionBlockerNotice({ presentation, canRetry, onRetry, optimi
       {canRetry && <Button variant="outline" size="sm" className="shrink-0" onClick={onRetry} data-testid="task-execution-move-forward">Move it forward now</Button>}
     </div>;
   // A task that has not started yet names the admission hold it waits for.
-  if (!optimistic && presentation?.state === "working" && presentation.retryWait) {
-    const dependencies = presentation.retryWait.reason === "dependency_blocked" ? blockers ?? [] : [];
+  const stoppedDependency = presentation?.state === "waiting_for_user" && presentation.retryWait?.reason === "dependency_stopped";
+  if (!optimistic && presentation?.retryWait && (presentation.state === "working" || stoppedDependency)) {
+    const dependencies = stoppedDependency || presentation.retryWait.reason === "dependency_blocked" ? blockers ?? [] : [];
     const unfinished = dependencies.filter(blocker => isLockedIssueStub(blocker) || blocker.status !== "done");
     const waitingOn = unfinished.length ? unfinished : dependencies;
     return <div role="status" aria-label="Task status" className={cn("text-sm text-muted-foreground", className)}>

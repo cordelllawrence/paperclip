@@ -47,7 +47,7 @@ type ResumptionInput = {
 
 export async function readNativeSessionResumptionAgent(db: Db, input: ResumptionInput) {
   const admission = await readNativeSessionResumptionAdmission(db, input);
-  return admission === "dependency_blocked" ? null : admission;
+  return admission && "blockerIds" in admission ? null : admission;
 }
 
 export async function readNativeSessionResumptionAdmission(db: Db, input: ResumptionInput) {
@@ -74,6 +74,7 @@ export async function readNativeSessionResumptionAdmission(db: Db, input: Resump
   )).limit(1);
   if (competing) return null;
   if (nativeSessionResumptionStopped(run, coordinator)) return null;
-  if (!(await issueService(db).getDependencyReadiness(issue.id, db)).isDependencyReady) return "dependency_blocked" as const;
+  const readiness = await issueService(db).getDependencyReadiness(issue.id, db);
+  if (!readiness.isDependencyReady) return { blockerIds: readiness.unresolvedBlockerIssueIds };
   return agent;
 }
