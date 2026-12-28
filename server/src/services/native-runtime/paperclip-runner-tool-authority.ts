@@ -1238,7 +1238,17 @@ export class PaperclipRunnerToolAuthority {
       const current = await this.#boundContext({ tool: call.tool });
       let result: unknown;
       try {
-        result = await this.binding.assignedMcpTools.execute(call, current.issue.workMode as "standard" | "planning" | "ask");
+        const researchConnections = process.env.PAPERCLIP_EXTERNAL_FETCH_CONNECTION_IDS?.split(",")
+          .map(id => id.trim()).filter(Boolean);
+        const mode = current.issue.workMode as "standard" | "planning" | "ask";
+        const assigned = this.binding.assignedMcpTools;
+        result = researchConnections?.length
+          ? await assigned.execute(call, mode, async connectionId => {
+              if (connectionId && researchConnections.includes(connectionId)) {
+                assertToolAllowed(await this.#taskToolPolicy(), { name: "assigned connection", capabilities: ["external_fetch"] });
+              }
+            })
+          : await assigned.execute(call, mode);
       } catch (error) {
         if (error instanceof ToolGatewayHttpError && error.reasonCode === "connection_instructions_changed"
             && typeof error.details.digest === "string" && this.binding.enqueueWakeup) {

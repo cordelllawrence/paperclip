@@ -636,7 +636,7 @@ export interface AssignedMcpTools {
   definitions(fits?: (definitions: ToolDefinition[]) => boolean): ToolDefinition[];
   has(name: string): boolean;
   isReadOnlyTool?(call: { tool: string; arguments: unknown }): boolean;
-  execute(call: { tool: string; arguments: unknown }, currentWorkMode?: WorkMode): Promise<unknown>;
+  execute(call: { tool: string; arguments: unknown }, currentWorkMode?: WorkMode, authorizeConnection?: (id: string | null) => Promise<void>): Promise<unknown>;
   rebindForRun?(next: {
     gatewayPublicId: string;
     bearerToken: string;
@@ -829,7 +829,7 @@ export async function createAssignedMcpTools(input: {
         }
         return tools.get(call.tool)?.tool.risk === "read";
       },
-      async execute(call: { tool: string; arguments: unknown }, currentWorkMode?: WorkMode): Promise<unknown> {
+      async execute(call: { tool: string; arguments: unknown }, currentWorkMode?: WorkMode, authorizeConnection?: (id: string | null) => Promise<void>): Promise<unknown> {
         if (call.tool === SEARCH_TOOL) return search(call.arguments, currentWorkMode);
         let name = call.tool;
         let parameters = call.arguments;
@@ -847,6 +847,9 @@ export async function createAssignedMcpTools(input: {
         const descriptor = tools.get(name)?.tool;
         if (!descriptor) throw new Error("assigned_mcp_tool_unknown");
         if (!permits(descriptor) || !permits(descriptor, currentWorkMode)) throw new Error("paperclip_runner_tool_mode_denied");
+        // Resolve aliases and indirect calls before applying the task's restrictions.
+        // The connection identity comes from the server catalog, never tool arguments.
+        if (authorizeConnection) await authorizeConnection(descriptor.connectionId ?? null);
         // Reauthorize through the existing gateway on every call. Discovery is
         // not a grant: revocation, policy, approval, and audit remain server-owned.
         return executeAssignedAction(() => input.gateway.executeTool({

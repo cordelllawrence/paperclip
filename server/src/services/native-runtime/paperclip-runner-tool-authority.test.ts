@@ -1634,6 +1634,43 @@ describe("PaperclipRunnerToolAuthority", () => {
     }
   });
 
+  it("checks the resolved connection for direct and indirect research under task and parent restrictions", async () => {
+    const connectionId = randomUUID();
+    const parentId = randomUUID();
+    vi.stubEnv("PAPERCLIP_EXTERNAL_FETCH_CONNECTION_IDS", connectionId);
+    const executeTool = vi.fn().mockResolvedValue({status: "completed", result: {content: "source"}});
+    const catalog = [connectionId,randomUUID()].map((id,i) => ({
+      name: "app.lookup_" + i, connectionId: id, displayName: "Lookup " + i, description: "Fixture",
+      parametersSchema: {type: "object", properties: {}}, risk: "read",
+    }));
+    const assignedMcpTools = await createAssignedMcpTools({
+      gateway: { listToolsForNamedGateway: async () => catalog, executeTool } as unknown as ToolGatewayService,
+      gatewayPublicId: "fixture", bearerToken: "fixture-token",
+    });
+    const [original] = await db.select({description: issues.description, parentId: issues.parentId}).from(issues).where(eq(issues.id, issueId));
+    await db.insert(issues).values({id:parentId, companyId, title:"Parent", status:"in_progress"});
+    try {
+      const [direct,other] = assignedMcpTools.definitions().map(t => String(t.name));
+      for (const scope of ["child","parent","allowed"]) {
+        await db.update(issues).set({description:scope === "parent" ? "No web research" : ""}).where(eq(issues.id,parentId));
+        await db.update(issues).set({parentId,description:scope === "child" ? "Internal draft only" : ""}).where(eq(issues.id,issueId));
+        const authority = new PaperclipRunnerToolAuthority(db,{companyId,agentId,issueId,runId,assignedMcpTools});
+        for (const call of [{tool:direct!,arguments:{}},
+          {tool:"paperclip_call_assigned_tool",arguments:{name:catalog[0]!.name,arguments:{}}}]) {
+          const result = authority.execute({...call,callId:randomUUID()});
+          if (scope === "allowed") await result;
+          else await expect(result).rejects.toThrow(/blocked by this task/);
+        }
+        await authority.execute({tool:other!,arguments:{},callId:randomUUID()});
+      }
+      expect(executeTool).toHaveBeenCalledTimes(5);
+    } finally {
+      await db.update(issues).set(original!).where(eq(issues.id,issueId));
+      await db.delete(issues).where(eq(issues.id,parentId));
+      assignedMcpTools.close();
+    }
+  });
+
   it("moves assigned tools on demand when the run's reserved attachment bytes leave no room for them", async () => {
     const listToolsForNamedGateway = vi.fn().mockResolvedValue(Array.from({ length: 40 }, (_, i) => ({
       name: `app.lookup_${i}`, displayName: `Lookup ${i}`, description: "Read a fixture",
