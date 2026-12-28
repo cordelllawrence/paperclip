@@ -39,11 +39,18 @@ function nativeSessionResumptionStopped(run: typeof heartbeatRuns.$inferSelect,
     typeof coordinator.failureDetail?.successorRunId === "string";
 }
 
-export async function readNativeSessionResumptionAgent(db: Db, input: {
+type ResumptionInput = {
   issue: Pick<typeof issues.$inferSelect, "id" | "companyId" | "status" | "executionRunId" | "checkoutRunId" | "assigneeAgentId">;
   run: typeof heartbeatRuns.$inferSelect;
   coordinator: typeof nativeRunFinalizations.$inferSelect;
-}) {
+};
+
+export async function readNativeSessionResumptionAgent(db: Db, input: ResumptionInput) {
+  const admission = await readNativeSessionResumptionAdmission(db, input);
+  return admission === "dependency_blocked" ? null : admission;
+}
+
+export async function readNativeSessionResumptionAdmission(db: Db, input: ResumptionInput) {
   const { issue, run, coordinator } = input;
   if (issue.companyId !== run.companyId || issue.id !== run.nativeIssueId ||
       coordinator.companyId !== run.companyId || coordinator.issueId !== issue.id || coordinator.runId !== run.id ||
@@ -58,7 +65,6 @@ export async function readNativeSessionResumptionAgent(db: Db, input: {
     companyId: run.companyId, issueId: issue.id, agentId: run.agentId, contextSnapshot: run.contextSnapshot,
   })) return null;
   if (await isAutomaticRecoverySuppressedByPauseHold(db, run.companyId, issue.id)) return null;
-  if (!(await issueService(db).getDependencyReadiness(issue.id, db)).isDependencyReady) return null;
   const [competing] = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
     eq(heartbeatRuns.companyId, run.companyId), ne(heartbeatRuns.id, run.id),
     inArray(heartbeatRuns.status, issue.executionRunId === run.id
@@ -68,5 +74,6 @@ export async function readNativeSessionResumptionAgent(db: Db, input: {
   )).limit(1);
   if (competing) return null;
   if (nativeSessionResumptionStopped(run, coordinator)) return null;
+  if (!(await issueService(db).getDependencyReadiness(issue.id, db)).isDependencyReady) return "dependency_blocked" as const;
   return agent;
 }

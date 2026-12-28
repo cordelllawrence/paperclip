@@ -111,6 +111,7 @@ type ProjectionRun = Pick<typeof heartbeatRuns.$inferSelect,
   environmentProviderWaitName?: string | null;
   /** Due time of the native coordinator's own same-run resume, if one is pending. */
   nativeResumeAt?: Date | null;
+  nativeDependencyWait?: boolean;
   /** When the native coordinator saved this run's terminal failure, if it did. */
   nativeFailedAt?: Date | null;
   /** When native recovery of this run's provider failure last moved, while that recovery is still undecided. */
@@ -513,6 +514,10 @@ function projectTaskInterruptionState(issue: ProjectionIssue, input: ProjectionS
         ? "Your work is saved. Paperclip is finishing shutdown."
         : "Paperclip couldn’t confirm shutdown. Your work is saved; continuation is paused." } };
   }
+  if (run.nativeDependencyWait && !system && !retryWait && !input.recoveryHandedToPerson)
+    return { ...base, state: "working", canRetry: false,
+      retryWait: { reason: "dependency_blocked",
+        message: "The previous attempt stopped. Recovery is waiting for this task’s dependencies to finish." } };
   if (retryAt && retryAt > now) return { ...base, state: "retry_scheduled",
     nextRetryAt: new Date(retryAt).toISOString(), canRetry: !preparationPending && !nativeResumeAt && run.status !== "scheduled_retry",
     ...(system?.nextAttemptAt && recoveryStep ? { recoveryStep } : {}) };

@@ -72,6 +72,31 @@ describe.skipIf(!support.supported)("task interruption latest run query", () => 
     expect(historical.resultJson).toMatchObject({ providerFailure: { httpStatus: 429 } });
   });
 
+  it("explains an overdue native resume held by a dependency", async () => {
+    const companyId = randomUUID(), agentId = randomUUID(), runId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Resuming task", issuePrefix: `R${companyId.slice(0, 7)}` });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Resuming agent", adapterType: "paperclip_runner" });
+    const [issue] = await db.insert(issues).values({ companyId, title: "Resume after attach failure",
+      status: "in_progress", assigneeAgentId: agentId }).returning();
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, nativeIssueId: issue.id, scopeKind: "issue",
+      status: "failed", runtimeMode: "native", errorCode: "native_session_interrupted", finishedAt: new Date(Date.now() - 600_000) });
+    const resumeAt = new Date(Date.now() - 300_000);
+    await db.insert(nativeRunFinalizations).values({ companyId, issueId: issue.id, runId, phase: "retryable_failure",
+      attempt: 1, nextAttemptAt: resumeAt });
+    const [parent] = await db.update(issues).set({ executionRunId: runId }).where(eq(issues.id, issue.id)).returning();
+    const [child] = await db.insert(issues).values({ companyId, title: "Private review", status: "in_review" }).returning();
+    await db.insert(issueRelations).values({ companyId, issueId: child.id, relatedIssueId: parent.id, type: "blocks" });
+    for (const view of [(await taskInterruptionPresentations(db, companyId, [parent])).get(parent.id),
+      await taskInterruptionPresentation(db, parent)]) {
+      expect(view).toMatchObject({ state: "working", canRetry: false, nextRetryAt: null,
+        retryWait: { reason: "dependency_blocked" } });
+      expect(JSON.stringify(view)).not.toContain(child.id);
+      expect(JSON.stringify(view)).not.toContain(child.title);
+    }
+    await db.update(issues).set({ status: "done" }).where(eq(issues.id, child.id));
+    expect(await taskInterruptionPresentation(db, parent)).toMatchObject({ state: "failed", canRetry: true });
+  });
+
   it("shows a pending native same-run resume instead of a competing Retry", async () => {
     const companyId = randomUUID(), agentId = randomUUID(), runId = randomUUID();
     await db.insert(companies).values({ id: companyId, name: "Resuming task", issuePrefix: `R${companyId.slice(0, 7)}` });

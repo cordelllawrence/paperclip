@@ -737,7 +737,7 @@ export function deriveRecoveryActionViews(params: {
 export async function filterAdmittedNativeResumes(params: {
   db: Db;
   companyId: string;
-  resumeCandidates: Array<{ id: string; nativeResumeAt: Date | null }>;
+  resumeCandidates: Array<{ id: string; nativeResumeAt: Date | null; nativeDependencyWait?: boolean }>;
   awaitsExactRemoteResume: (
     issue: Pick<typeof issues.$inferSelect, "status" | "executionRunId">,
     run: Pick<typeof heartbeatRuns.$inferSelect, "id" | "processPid" | "processGroupId">,
@@ -746,7 +746,7 @@ export async function filterAdmittedNativeResumes(params: {
 }): Promise<void> {
   const { db, companyId, resumeCandidates, awaitsExactRemoteResume } = params;
   if (!resumeCandidates.length) return;
-  const { readNativeSessionResumptionAgent } = await import("./native-runtime/native-session-resumption-admission.js");
+  const { readNativeSessionResumptionAdmission } = await import("./native-runtime/native-session-resumption-admission.js");
   const candidateIds = resumeCandidates.map((run) => run.id);
   const [fullRuns, coordinators] = await Promise.all([
     db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, companyId), inArray(heartbeatRuns.id, candidateIds))),
@@ -769,8 +769,11 @@ export async function filterAdmittedNativeResumes(params: {
       const coordinator = coordinatorByRun.get(candidate.id);
       const admitted = run && issue && coordinator
         && (awaitsExactRemoteResume(issue, run, coordinator)
-          || await readNativeSessionResumptionAgent(db, { issue, run, coordinator }).catch(() => null));
-      if (!admitted) candidate.nativeResumeAt = null;
+          || await readNativeSessionResumptionAdmission(db, { issue, run, coordinator }).catch(() => null));
+      if (admitted === "dependency_blocked" && issue?.executionRunId === candidate.id) {
+        candidate.nativeDependencyWait = true;
+      }
+      if (!admitted || admitted === "dependency_blocked") candidate.nativeResumeAt = null;
     }));
   }
 }
