@@ -1558,6 +1558,21 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
           logger.warn({ err, runId: run.id }, "Slack conversation settlement deferred to reconciliation");
         });
       }
+      // Resolve any active_run_watchdog recovery action whose wake policy
+      // pointed at this specific run. Without this, the watchdog row
+      // stays active after an operator cancel, attemptCount never advances
+      // past 1/3, and the UI keeps reporting "Recovery needed"
+      // indefinitely.
+      await db.update(issueRecoveryActions).set({
+        status: "cancelled", outcome: "cancelled",
+        resolutionNote: "released_run_watchdog_superseded",
+        resolvedAt: new Date(), updatedAt: new Date(),
+      }).where(and(
+        eq(issueRecoveryActions.companyId, run.companyId),
+        eq(issueRecoveryActions.status, "active"),
+        eq(issueRecoveryActions.kind, "active_run_watchdog"),
+        sql`${issueRecoveryActions.wakePolicy}->>'runId' = ${run.id}`,
+      )).catch((err) => logger.warn({ err, runId: run.id }, "stale watchdog cleanup deferred"));
     } catch (error) {
       if (
         error instanceof WakeQueueApplicationError &&

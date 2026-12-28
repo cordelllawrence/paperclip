@@ -1118,9 +1118,7 @@ export type CompactIssue = Pick<
   | "goalId"
   | "parentId"
   | "visibility"
-  | "privacyRootIssueId"
   | "title"
-  | "description"
   | "displayStatus"
   | "status"
   | "scope"
@@ -1131,15 +1129,12 @@ export type CompactIssue = Pick<
   | "assigneeUserId"
   | "checkoutRunId"
   | "executionRunId"
-  | "executionAgentNameKey"
-  | "executionLockedAt"
   | "createdByAgentId"
   | "createdByUserId"
   | "issueNumber"
   | "identifier"
   | "originKind"
   | "originId"
-  | "originRunId"
   | "requestDepth"
   | "billingCode"
   | "executionWorkspaceId"
@@ -1149,6 +1144,8 @@ export type CompactIssue = Pick<
   | "createdAt"
   | "updatedAt"
 > & {
+  /** Dropped from narrow list projections (index, rows) to shrink payload; compact keeps it. */
+  description?: Issue["description"];
   interruption?: TaskInterruptionPresentation | null;
   labelIds?: string[];
   labels?: IssueLabel[];
@@ -1169,8 +1166,9 @@ export type CompactIssue = Pick<
   archivedByActorType?: "user" | "agent" | null;
   archivedByAgentId?: string | null;
   archivedByRunId?: string | null;
-  activeRecoveryAction: IssueRecoveryAction | null;
-  successfulRunHandoff: SuccessfulRunHandoffState | null;
+  /** Emitted only when non-null; rows with no action omit the key entirely. */
+  activeRecoveryAction?: IssueRecoveryAction | null;
+  successfulRunHandoff?: SuccessfulRunHandoffState | null;
 };
 
 /**
@@ -1355,6 +1353,10 @@ export interface MinichatPageContextPayload {
 }
 
 export interface IssueCommentMetadata {
+  source?: "gap-watch";
+  patterns?: string[];
+  runId?: string;
+  interactionId?: string;
   version: 1;
   onboardingWelcomeAgentId?: string;
   /** Informational UI navigation context attached from Minichat; untrusted, never grants authority. */

@@ -1,3 +1,6 @@
+import { findResources, resolveTaskIdentifier } from "./resource-discovery.js";
+import { organizationalRouting } from "../organizational-routing.js";
+import { issueThreadInteractionAttentionAgentAllowed } from "../issue-thread-interaction-resolution.js";
 import { RENDERED_TASK_MARKDOWN_KEYS } from "../../lib/task-markdown-context.js";
 import { assertAgentInteraction } from "../agent-interaction-policy.js";
 import { authorizationDeniedDetails } from "../authorization.js";
@@ -222,6 +225,8 @@ import {
   type SchemaBlocksResponseBudget,
 } from "./native-task-metadata.js";
 import { logger } from "../../middleware/logger.js";
+import { assertToolAllowed, compileTaskToolPolicy, ToolForbiddenByTaskPolicyError, type TaskToolPolicy } from "../task-tool-policy.js";
+import { lookupToolCapabilities } from "../tool-capabilities.js";
 import { measureToolPhase } from "./native-tool-trace.js";
 
 // Artifacts are at most RUNNER_API_MAX_BYTES; a healthy read takes seconds.
@@ -293,7 +298,7 @@ const TOOL_TELEMETRY_OPERATIONS: ReadonlySet<string> = new Set<string>([
   ...RUNTIME_CONNECTION_TOOL_DEFINITIONS.map(tool => tool.name),
   RUN_PAPERCLIP_SCRIPT, READ_TOOL_RESULT, DOWNLOAD_ARTIFACT, GENERATE_IMAGE, PROPOSE_PULL_REQUEST,
   READ_CURRENT_WAKE_COMMENTS_TOOL_NAME, LIST_CHAT_ATTACHMENTS_TOOL_NAME, REUSE_CHAT_ATTACHMENT_TOOL_NAME, READ_CHAT_ATTACHMENT_TOOL_NAME,
-  "resolve_review", "paperclip_finish", "paperclip_block",
+  "resolve_review", "answer_consultation", "paperclip_finish", "paperclip_block",
   "call_assigned_tool", "search_assigned_tools", "paperclip_call_assigned_tool", "paperclip_search_assigned_tools",
 ]);
 
@@ -576,7 +581,37 @@ export class PaperclipRunnerToolAuthority {
     toolNames: Set<string> | null;
   } | null = null;
 
+  #cachedTaskToolPolicy: TaskToolPolicy | null = null;
+
   constructor(readonly db: Db, readonly binding: Binding) {}
+
+  async #taskToolPolicy(): Promise<TaskToolPolicy> {
+    if (this.#cachedTaskToolPolicy) return this.#cachedTaskToolPolicy;
+    const [row] = await this.db
+      .select({ description: issues.description, parentId: issues.parentId })
+      .from(issues)
+      .where(and(eq(issues.id, this.binding.issueId), eq(issues.companyId, this.binding.companyId)))
+      .limit(1);
+    let parentDescription: string | null = null;
+    if (row?.parentId) {
+      const [parent] = await this.db
+        .select({ description: issues.description })
+        .from(issues)
+        .where(eq(issues.id, row.parentId))
+        .limit(1);
+      parentDescription = parent?.description ?? null;
+    }
+    const policy = compileTaskToolPolicy({
+      description: row?.description ?? null,
+      parentDescription,
+    });
+    this.#cachedTaskToolPolicy = policy;
+    logger.info(
+      { runId: this.binding.runId, issueId: this.binding.issueId, policy },
+      "task tool policy compiled",
+    );
+    return policy;
+  }
 
   #invalidateDefinitionsCache() {
     this.#definitionsCache = null;
@@ -681,7 +716,14 @@ export class PaperclipRunnerToolAuthority {
         ...CAPABILITY_SEMANTIC_TOOL_CATALOG
           .filter((tool) => NATIVE_REVIEW_READ_TOOLS.has(tool.operationId))
           .map((tool) => ({ name: tool.operationId, description: tool.description, inputSchema: tool.inputSchema })),
-        {
+        this.binding.nativeReview.nativeConsultation ? {
+          name: "answer_consultation",
+          description: "Answer the single question assigned to this manager run. Supply one optionId or free text, then finish.",
+          inputSchema: {
+            type: "object", additionalProperties: false,
+            properties: { optionId: { type: "string" }, text: { type: "string" } },
+          },
+        } : {
           name: "resolve_review",
           description: "Record your decision on the one completion review assigned to this run. Inspect the submitted work first. Accept only if it meets the request; otherwise reject with specific changes. This does not change task ownership. After recording the decision, report your review complete with paperclip_finish. Do not redo the worker's task or wait for your own parent task to become runnable.",
           inputSchema: {
@@ -791,6 +833,34 @@ export class PaperclipRunnerToolAuthority {
 
   async recover(call: Parameters<PaperclipRunnerToolAuthority["execute"]>[0]): Promise<{ result: unknown; isError?: boolean } | null> {
     await this.#assertToolScope(call.tool);
+    const policy = await this.#taskToolPolicy();
+    if (!policy.researchAllowed || !policy.externalActionAllowed || !policy.publicationAllowed) {
+      logger.debug(
+        { runId: this.binding.runId, issueId: this.binding.issueId, tool: call.tool, policy },
+        "restrictive task tool policy consulted at tool dispatch",
+      );
+      const caps = lookupToolCapabilities(call.tool);
+      if (caps !== undefined) {
+        try {
+          assertToolAllowed(policy, { name: call.tool, capabilities: caps });
+        } catch (err) {
+          if (err instanceof ToolForbiddenByTaskPolicyError) {
+            logger.warn(
+              {
+                runId: this.binding.runId,
+                issueId: this.binding.issueId,
+                tool: call.tool,
+                capability: err.detail.capability,
+                policy,
+              },
+              "task tool policy: blocked tool recovery under restrictive policy",
+            );
+            throw err;
+          }
+          throw err;
+        }
+      }
+    }
     if (!this.binding.museRuntime) await this.binding.assertBridgeAuthority?.();
     const context = await this.#boundContext({ tool: call.tool, includeResultJson: true });
     const { run } = context;
@@ -986,7 +1056,7 @@ export class PaperclipRunnerToolAuthority {
       if (!MUSE_NATIVE_OPERATIONS.has(tool)) throw forbidden("This operation is outside the Muse first-party runtime profile");
     }
     if (this.binding.firstPartyOnly && (EXTERNAL_WORKSPACE_OPERATIONS.has(tool) || tool.startsWith("workspace_"))) throw forbidden("Paperclip workspace access is unavailable to this Grok Bot session.");
-    if (this.binding.nativeReview && tool !== "resolve_review" && !NATIVE_REVIEW_READ_TOOLS.has(tool)) {
+    if (this.binding.nativeReview && tool !== (this.binding.nativeReview.nativeConsultation ? "answer_consultation" : "resolve_review") && !NATIVE_REVIEW_READ_TOOLS.has(tool)) {
       throw forbidden("This review run may only inspect the assigned task and resolve its review.");
     }
   }
@@ -996,7 +1066,19 @@ export class PaperclipRunnerToolAuthority {
     callId: string;
     arguments: unknown;
   }): Promise<unknown> {
-    return this.#execute(call);
+    try {
+      return await this.#execute(call);
+    } catch (error) {
+      // No arguments, exception messages, or provider content in diagnostics.
+      if (["get_task", "read_task_document", "write_task_document", "write_document"].includes(call.tool)) {
+        const status = (error as { status?: unknown } | null)?.status;
+        logger.warn({ runId: this.binding.runId, issueId: this.binding.issueId, tool: call.tool,
+          status: typeof status === "number" ? status : null,
+          kind: error instanceof TypeError ? "type" : error instanceof Error ? "execution" : "unknown",
+        }, "task tool rejected at server authority");
+      }
+      throw error;
+    }
   }
 
   async #grokAttachmentResult<T>(
@@ -1023,6 +1105,9 @@ export class PaperclipRunnerToolAuthority {
       if (variantError) throw unprocessable(variantError);
     }
     await this.#assertToolScope(call.tool);
+    if (this.binding.nativeReview?.nativeConsultation && call.tool === "answer_consultation") {
+      return this.#answerConsultation(call.arguments);
+    }
     if (this.binding.nativeReview && call.tool === "resolve_review") return this.#resolveReview(call.arguments);
     if (call.tool === RUN_PAPERCLIP_SCRIPT) {
       return this.#runPaperclipScript(call, { forceReadOnly: options?.forceScriptReadOnly });
@@ -1061,6 +1146,19 @@ export class PaperclipRunnerToolAuthority {
       const parsed = RUNNER_BRIDGE_SCHEMAS.get(call.tool)!.safeParse(call.arguments);
       if (!parsed.success) return { outcome: "failed", code: "runner_bridge_invalid_arguments", message: "Arguments do not match this tool's advertised schema." };
       const input = parsed.data as Record<string, any>;
+      if (call.tool === "get_task") {
+        if (Boolean(input.identifier) === Boolean(input.taskId)) {
+          return {outcome:"failed",code:"runner_bridge_invalid_arguments",message:"Provide either identifier or taskId, exactly once."};
+        }
+        if (input.identifier) {
+          const resolved = await resolveTaskIdentifier(this.db, this.#contextAccess(bound), input.identifier);
+          if (resolved.status !== "FOUND") return resolved;
+          input.taskId = resolved.taskId;
+        }
+      }
+      if (call.tool === "find_resources") {
+        return findResources(this.db, this.#contextAccess(bound), bound.issue, {query:input.query, match:input.match, scope:input.scope, after:input.after});
+      }
       if (call.tool.startsWith("workspace_")) {
         const authorize = async (current?: typeof bound) => {
           current ??= await this.#boundContext({ tool: call.tool });
@@ -3236,7 +3334,7 @@ export class PaperclipRunnerToolAuthority {
   async #assertNativeReviewAvailable(context: { run: { contextSnapshot: unknown }; issue: { executionRunId: string | null } }) {
     const nativeReview = this.binding.nativeReview!;
     const admitted = readNativeReviewAssignmentContext(context.run.contextSnapshot);
-    if (!admitted || admitted.nativeReviewInteractionId !== nativeReview.nativeReviewInteractionId
+    if (!admitted || admitted.nativeConsultation !== nativeReview.nativeConsultation || admitted.nativeReviewInteractionId !== nativeReview.nativeReviewInteractionId
       || admitted.nativeReviewDecisionId !== nativeReview.nativeReviewDecisionId) {
       throw forbidden("The run was not admitted for this review.");
     }
@@ -3247,6 +3345,41 @@ export class PaperclipRunnerToolAuthority {
     if (!review || (review.interaction.status === "pending" && context.issue.executionRunId !== this.binding.runId)) {
       throw forbidden("The assigned review is no longer available to this run.");
     }
+  }
+
+  async #answerConsultation(value: unknown) {
+    const input = record(value);
+    const optionId = typeof input.optionId === "string" ? input.optionId.trim() : "";
+    const text = typeof input.text === "string" ? input.text.trim() : "";
+    if (Object.keys(input).length !== 1 || (!optionId && !text)) throw badRequest("Choose one optionId or supply text.");
+    const context = await this.#boundContext();
+    const assignment = await getNativeReviewAssignment(this.db, {
+      ...this.binding, contextSnapshot: this.binding.nativeReview, actingRunId: this.binding.runId,
+      issueExecutionRunId: context.issue.executionRunId, allowResolvedByRunId: this.binding.runId,
+    });
+    if (!assignment) throw forbidden("This consultation is no longer assigned to you.");
+    const { interaction } = assignment;
+    const questions = record(interaction.payload).questions;
+    if (!Array.isArray(questions) || questions.length !== 1) throw badRequest("Expected one consultation question.");
+    const question = record(questions[0]);
+    const answer = { questionId: question.id, optionIds: optionId ? [optionId] : [], ...(text ? { otherText: text } : {}) };
+    if (interaction.status === "answered") {
+      const saved = record(interaction.result).answers;
+      const prior = record(Array.isArray(saved) ? saved[0] : null);
+      if (prior.questionId !== answer.questionId || (prior.otherText ?? "") !== text ||
+          JSON.stringify(prior.optionIds) !== JSON.stringify(answer.optionIds)) throw badRequest("A different answer is already saved.");
+      return { interactionId: interaction.id, status: "answered", deduplicated: true };
+    }
+    const apiUrl = this.binding.apiUrl ?? process.env.PAPERCLIP_API_URL;
+    const token = this.#apiToken(context);
+    if (!apiUrl || !token) throw new Error("Consultation authentication unavailable");
+    const response = await fetch(`${apiUrl.replace(/\/$/, "")}/api/issues/${this.binding.issueId}/interactions/${interaction.id}/respond`, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Paperclip-Run-Id": this.binding.runId },
+      body: JSON.stringify({ answers: [answer] }),
+    });
+    if (!response.ok) throw new Error(`Consultation answer was not accepted (${response.status})`);
+    return { interactionId: interaction.id, status: "answered" };
   }
 
   async #resolveReview(value: unknown) {
@@ -4876,6 +5009,32 @@ export class PaperclipRunnerToolAuthority {
     if (!kind) throw new Error("paperclip_runner_interaction_kind_invalid");
     const prompt = requiredString(input.prompt);
     const idempotencyKey = requiredString(input.idempotencyKey);
+    // tolerate questions that omit selectionMode when answerMode is
+    // present (the two fields carry the same intent in the legacy questions[]
+    // shape; multi_select → multi, else single). When neither is present,
+    // default to single. Models commonly supply one or the other, and
+    // rejecting a well-formed call for a redundant field costs retries.
+    const normalizeLegacyQuestionItem = (q: Record<string, unknown>): Record<string, unknown> => {
+      if (q.selectionMode === "single" || q.selectionMode === "multi") return q;
+      const mode = q.answerMode === "multi_select" ? "multi" : "single";
+      return { ...q, selectionMode: mode };
+    };
+    const normalizeLegacyQuestionsPayload = (payload: Record<string, unknown>): Record<string, unknown> => {
+      if (!Array.isArray(payload.questions)) return payload;
+      return { ...payload, questions: payload.questions.map(q => normalizeLegacyQuestionItem(record(q))) };
+    };
+    const supplied = normalizeLegacyQuestionsPayload(record(input.payload));
+    const set = record(supplied.questionSet);
+    const questions = Array.isArray(set.questions) ? set.questions.map(q => record(q)) : [];
+    const consultation = !receiptOnly && kind === "ask_user_questions" && !this.binding.nativeReview
+      && input.resolverPolicy === undefined && input.continuationPolicy === "wake_assignee"
+      && input.title === "Manager consultation" && questions.length === 1
+      && Object.keys(supplied).every(k => k === "questionSet" || k === "version");
+    const route = consultation ? await organizationalRouting(this.db, this.binding, "card", {
+      question: String(questions[0]?.prompt ?? prompt),
+      options: Array.isArray(questions[0]?.options) ? questions[0].options.map(o => String(record(o).label)) : [],
+      recommendation: prompt,
+    }) : null;
     let publication: Awaited<ReturnType<typeof persistActivity>>["publication"] | null = null;
     const apply = async (tx: Db, context: {
       run: typeof heartbeatRuns.$inferSelect;
@@ -4884,7 +5043,7 @@ export class PaperclipRunnerToolAuthority {
     }, requireAcceptedReplay = false) => {
         const suppliedPayload = interactionKind === "project_git_authorization"
           ? { projectGitAuthorization: { version: 1, projectId: requiredString(record(input.payload).projectId) } }
-          : record(input.payload);
+          : normalizeLegacyQuestionsPayload(record(input.payload));
         const targetRevisionId = nullableProviderId(input.targetRevisionId);
         const suppliedTarget = record(suppliedPayload.target);
         const inferredPlanningTarget = targetRevisionId !== null
@@ -4936,6 +5095,7 @@ export class PaperclipRunnerToolAuthority {
           kind,
           idempotencyKey,
           sourceRunId: this.binding.runId,
+          ...(route?.managerId && !requireAcceptedReplay ? { addresseeAgentId: route.managerId } : {}),
           title: requiredString(input.title),
           summary: prompt,
           ...(input.resolverPolicy === undefined ? {} : { resolverPolicy: input.resolverPolicy }),
@@ -4955,6 +5115,17 @@ export class PaperclipRunnerToolAuthority {
         } as never, { agentId: this.binding.agentId, runId: this.binding.runId, userId: null, identityContextId },
         { replayAcceptedInteractionIds, requireAcceptedReplay });
         if (interaction.sourceRunId !== this.binding.runId) return { interaction, disposition: "duplicate" };
+        if (interaction.addresseeAgentId && interaction.status === "pending" && route?.managerId === interaction.addresseeAgentId) {
+          const agentId = interaction.addresseeAgentId;
+          if (!issueThreadInteractionAttentionAgentAllowed({ agentId, interaction })) {
+            throw forbidden("Manager consultation requires an eligible agent resolver. Use the board for protected decisions.");
+          }
+          const payload = { issueId: context.issue.id, interactionId: interaction.id, interactionKind: interaction.kind,
+            sourceRunId: this.binding.runId, mutation: "interaction" };
+          await enqueueWake({ tx, companyId: this.binding.companyId, issueId: context.issue.id, agentId,
+            originRunId: this.binding.runId, reason: "interaction_pending", idempotencyKey: "interaction-pending:" + interaction.id,
+            payload, contextSnapshot: { ...payload, taskId: context.issue.id, wakeReason: "interaction_pending", source: "issue.interaction.created" } });
+        }
         const activity = await persistActivity(tx, {
           companyId: this.binding.companyId,
           actorType: "agent",

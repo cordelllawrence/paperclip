@@ -79,6 +79,7 @@ import { validateNativeWorkspaceReconstruction } from "../native-runtime/native-
 import { isConversationAdapter } from "../conversation-continuation.js";
 import { recordExecutionWait } from "../execution-wait.js";
 import {
+  consultationWakeContext,
   getNativeReviewAssignment,
   readNativeReviewAssignmentContext,
 } from "../native-runtime/native-review-participant.js";
@@ -552,7 +553,8 @@ const nativeStatusWakeRecoverUpdateStatement = preparedStatement<any, HeartbeatT
       error: sql`${sql.placeholder("error")}`,
       updatedAt: sql`${columnPlaceholder("updatedAt", agentWakeupRequests.updatedAt)}`,
     })
-    .where(and(eq(agentWakeupRequests.id, sql.placeholder("id")), isNull(agentWakeupRequests.runId)))
+    .where(and(eq(agentWakeupRequests.id, sql.placeholder("id")), isNull(agentWakeupRequests.runId),
+      isNull(agentWakeupRequests.finishedAt), inArray(agentWakeupRequests.status, ["queued", "claimed"])))
     .prepare("heartbeat_native_status_wake_recover_update"),
 );
 
@@ -607,7 +609,8 @@ const nativeStatusWakeDeliverUpdateStatement = preparedStatement<any, HeartbeatT
       error: sql`${sql.placeholder("error")}`,
       updatedAt: sql`${columnPlaceholder("updatedAt", agentWakeupRequests.updatedAt)}`,
     })
-    .where(eq(agentWakeupRequests.id, sql.placeholder("id")))
+    .where(and(eq(agentWakeupRequests.id, sql.placeholder("id")), isNull(agentWakeupRequests.runId),
+      isNull(agentWakeupRequests.finishedAt), inArray(agentWakeupRequests.status, ["queued", "claimed"])))
     .prepare("heartbeat_native_status_wake_deliver_update"),
 );
 
@@ -7173,6 +7176,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 and(
                   eq(agentWakeupRequests.id, candidate.id),
                   isNull(agentWakeupRequests.runId),
+                  isNull(agentWakeupRequests.finishedAt),
+                  inArray(agentWakeupRequests.status, ["queued", "claimed"]),
                 ),
               );
           }
@@ -7190,6 +7195,17 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         deferred += 1;
         continue;
       }
+
+      const consultation = candidate.reason === "interaction_pending" && issueId
+        ? await consultationWakeContext(db, { companyId: candidate.companyId, issueId, agentId: candidate.agentId,
+            interactionId: wakeContext.interactionId, sourceRunId: wakeContext.sourceRunId })
+        : null;
+      if (consultation === "waiting") {
+        input.onDeferredDeadline?.(now.getTime() + 2_000);
+        deferred += 1;
+        continue;
+      }
+      if (consultation) Object.assign(wakeContext, consultation);
 
       const claimed: Array<{ id: string }> = usePrepared
         ? await nativeStatusWakeClaimStatements(
@@ -7270,7 +7286,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               )
               .limit(1)
               .then((rows) => rows[0] ?? null);
-        const nativeReview = candidate.reason === "native_completion_review"
+        const nativeReview = (consultation || candidate.reason === "native_completion_review")
           ? await getNativeReviewAssignment(db, {
               companyId: candidate.companyId, issueId, agentId: candidate.agentId,
               contextSnapshot: wakeContext,
@@ -7285,6 +7301,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           !targetIssue ||
           (["done", "cancelled"].includes(targetIssue.status) && !onboardingResultReport) ||
           (targetIssue.assigneeAgentId !== candidate.agentId && !nativeReview) ||
+          (candidate.reason === "interaction_pending" && (!consultation || !nativeReview)) ||
           (candidate.reason === "native_completion_review" && !nativeReview)
         ) {
           const skipNow = new Date();
@@ -7292,7 +7309,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             ? "Native status wake target no longer exists"
             : ["done", "cancelled"].includes(targetIssue.status)
               ? `Native status wake target is already ${targetIssue.status}`
-              : "Native status wake target has a different assignee";
+              : candidate.reason === "interaction_pending"
+                ? "Manager consultation is no longer current or eligible"
+                : "Native status wake target has a different assignee";
           await db.transaction(async tx => {
             await notifyChatInboundWakeNotices(tx, { companyId: candidate.companyId, issueId });
             if (supportsPreparedStatements(tx)) {
@@ -7411,7 +7430,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 error: finalError,
                 updatedAt: deliverNow,
               })
-              .where(eq(agentWakeupRequests.id, candidate.id));
+              .where(and(eq(agentWakeupRequests.id, candidate.id), isNull(agentWakeupRequests.runId),
+                isNull(agentWakeupRequests.finishedAt), inArray(agentWakeupRequests.status, ["queued", "claimed"])));
           }
         });
 

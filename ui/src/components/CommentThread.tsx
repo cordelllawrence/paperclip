@@ -1,3 +1,4 @@
+import { shouldImplicitlyReopenComment } from "@/lib/comment-reopen";
 import { uiStyle } from "@/lib/ui-refresh";
 import { AgentIdentity } from "./AgentIdentity";
 import { ANALYTICS_MASK_CLASS, chatReplayContent } from "@/lib/analytics/privacy";
@@ -175,10 +176,6 @@ function parseReassignment(target: string): CommentReassignment | null {
   return null;
 }
 
-function shouldImplicitlyReopenComment(issueStatus: string | undefined, assigneeValue: string) {
-  const resumesToTodo = issueStatus === "done" || issueStatus === "cancelled" || issueStatus === "blocked";
-  return resumesToTodo && assigneeValue.startsWith("agent:");
-}
 
 function humanizeValue(value: string | null): string {
   if (!value) return "None";

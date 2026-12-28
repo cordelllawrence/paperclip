@@ -1829,8 +1829,14 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
         : adapterType === "opencode_local"
           ? eff("adapterConfig", "variant", String(config.variant ?? ""))
           : eff("adapterConfig", thinkingEffortKey, String(config[thinkingEffortKey] ?? ""));
+  const nativeOpenCode = harnessType === "opencode_local" && fieldsAdapterType === "paperclip_runner";
+  const inactiveEffortKeys = nativeOpenCode && !isCreate && adapterType === "paperclip_runner"
+    ? ["variant", "modelReasoningEffort", "reasoningEffort", "effort"].filter(
+        key => effectiveConfig[key] !== undefined && effectiveConfig[key] !== "",
+      )
+    : [];
   const showThinkingEffort = !(harnessType === "pi_local" && fieldsAdapterType === "paperclip_runner")
-    && !(harnessType === "opencode_local" && fieldsAdapterType === "paperclip_runner" && !currentThinkingEffort)
+    && !(nativeOpenCode && (adapterType === "paperclip_runner" || !currentThinkingEffort))
     && adapterType !== "gemini_local"
     && harnessType !== "cursor_cloud"
     && (adapterType !== "paperclip_runner" || isRunnerHarness);
@@ -2640,6 +2646,22 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
                 </p>
               )}
 
+              {inactiveEffortKeys.length > 0 && (
+                <div className="space-y-1 text-xs text-muted-foreground">
+                  <p>Paperclip Runner for OpenCode ignores these saved thinking settings.</p>
+                  <ul>
+                    {inactiveEffortKeys.map(key => (
+                      <li key={key}><code>{key} = {String(effectiveConfig[key])}</code></li>
+                    ))}
+                  </ul>
+                  <button type="button" className="text-foreground underline"
+                    onClick={() => {
+                      for (const key of inactiveEffortKeys) mark("adapterConfig", key, undefined);
+                    }}>
+                    Clear inactive settings
+                  </button>
+                </div>
+              )}
               {showThinkingEffort && (
                 <>
                   <ThinkingEffortDropdown

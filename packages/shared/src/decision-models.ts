@@ -5,7 +5,7 @@ export const DECISION_MODELS = {
   openai: { id: "gpt-6-luna", name: "GPT-6 Luna" },
   openrouter: { id: "typesafe/jev-1.13", name: "Jev 1.13" },
 } as const;
-export type DecisionProvider = keyof typeof DECISION_MODELS;
+export type DecisionProvider = keyof typeof DECISION_MODELS | "ollama";
 export const updateDecisionModelSchema = z.object({
   enabled: z.boolean(),
   connectionId: z.string().uuid().nullable(),
@@ -65,9 +65,21 @@ export const DECISION_TEST_REQUEST: DecisionRequest = {
 };
 
 /** Native endpoints only; OpenRouter's official routing metadata is compatible. */
-export function decisionProviderForConnection(metadata: { provider: string; method: string; routing?: { kind: string; baseUrl?: string } }): DecisionProvider | null {
+export function decisionProviderForConnection(metadata: { provider: string; method: string; routing?: { kind: string; baseUrl?: string } }): keyof typeof DECISION_MODELS | null {
   if (metadata.method !== "api_key") return null;
   if (metadata.provider === "openai" && !metadata.routing) return "openai";
   if (metadata.provider === "openrouter" && (!metadata.routing || (metadata.routing.kind === "openrouter" && !metadata.routing.baseUrl))) return "openrouter";
   return null;
 }
+
+const localDecisionMode = z.enum(["disabled", "shadow", "enforced"]);
+export const localDecisionModesSchema = z.object({
+  localChatMode: localDecisionMode,
+  localAdviceMode: localDecisionMode,
+}).strict();
+export type LocalDecisionModes = z.infer<typeof localDecisionModesSchema>;
+export type LocalDecisionSettings = LocalDecisionModes & {
+  chatConfigured: boolean;
+  adviceConfigured: boolean;
+  localModel: string | null;
+};

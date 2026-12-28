@@ -3736,6 +3736,20 @@ describe("P6-31 Section 18.13 executable status-authority corpus", () => {
     expect(await db.select().from(statusDecisions).where(eq(statusDecisions.runId, seeded.runId))).toHaveLength(0);
   }, 30_000);
 
+  it("redirects late blocks to completed dependency evidence without mutating the parent", async () => {
+    const seeded = await seedFixture({ ...corpus.fixtures.find(f => f.id === "real-task-wide-blocker")!, id: "late-block-" + randomUUID() });
+    const [child] = await db.insert(issues).values({
+      companyId, title: "Completed prerequisite", status: "done", workMode: "standard", assigneeAgentId: delegateAgentId,
+    }).returning();
+    await db.insert(issueRelations).values({ companyId, issueId: child!.id, relatedIssueId: seeded.issueId, type: "blocks" });
+    const [stored] = await db.select().from(nativeRunResults).where(eq(nativeRunResults.id, seeded.resultId!));
+    await expect(nativeCompletionFeedback(db, seeded.runId, {
+      ...(stored!.resultJson.result as Record<string, unknown>), reportedWorkDisposition: "blocked",
+      blocker: { reasonCode: "dependency_incomplete", owner: { kind: "agent", name: "ESCD" }, unblockAction: "Wait for the draft.", scope: "current_track" },
+    } as never)).rejects.toThrow("All linked prerequisites are already complete");
+    expect(await db.select().from(statusDecisions).where(eq(statusDecisions.runId, seeded.runId))).toHaveLength(0);
+  }, 30_000);
+
   it("preserves the original assignee on a dependency-gated block even when blocker.owner names another agent or the task is chat-bound", async () => {
     const depSeeded = await seedFixture({ ...corpus.fixtures.find((fixture) => fixture.id === "real-task-wide-blocker")!, id: `dep-named-blocker-${randomUUID()}` });
     const [blockerIssue] = await db.insert(issues).values({

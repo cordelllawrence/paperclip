@@ -1,3 +1,8 @@
+import { modelProfile } from "./model-profile.js";
+import { localReasoning } from "./local-reasoning.js";
+import { selectLookupHistory, shortenLookupInstructions } from "./lookup-instructions.js";
+import { compactLookupHistory, createRouter, lookupCatalog, routingConfig } from "./chat-routing.js";
+import { compactGreetingHistory, narrowLocalGreeting, stableLocations } from "./greeting.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import {
@@ -31,6 +36,8 @@ export type OpenCodeProviderProtocol =
   | "opencode";
 
 export interface OpenCodeProviderRoute {
+  localRegistry?: boolean;
+  configurableReasoning?: boolean;
   protocol: OpenCodeProviderProtocol;
   baseUrl: string;
   key: string;
@@ -44,6 +51,7 @@ export interface OpenCodeProviderProxy {
   baseURL: string;
   token: string;
   traffic: OpenCodeProviderTrafficMeter;
+  reasoning: ReturnType<typeof localReasoning>;
   close(): Promise<void>;
 }
 
@@ -93,6 +101,62 @@ export const OPENCODE_DIRECT_PROVIDER_API_KEY_ENV_KEYS: readonly string[] = Obje
   DIRECT_PROVIDER_DEFAULTS,
 ).flatMap((spec) => spec.envKeys);
 
+
+interface LocalProviderSpec {
+  baseUrl: string;
+  apiKey?: string;
+  displayName?: string;
+  localBasePath?: "/v1" | "/v1beta";
+}
+
+let CACHED_LOCAL_PROVIDERS: Record<string, LocalProviderSpec> | null = null;
+let CACHED_LOCAL_PROVIDERS_RAW: string | undefined;
+
+function readLocalProvidersRegistry(
+  environment: NodeJS.ProcessEnv,
+): Record<string, LocalProviderSpec> {
+  const raw = environment.PAPERCLIP_LOCAL_PROVIDERS ?? process.env.PAPERCLIP_LOCAL_PROVIDERS;
+  if (CACHED_LOCAL_PROVIDERS !== null && CACHED_LOCAL_PROVIDERS_RAW === raw) {
+    return CACHED_LOCAL_PROVIDERS;
+  }
+  CACHED_LOCAL_PROVIDERS_RAW = raw;
+  if (!raw || typeof raw !== "string") {
+    CACHED_LOCAL_PROVIDERS = {};
+    return CACHED_LOCAL_PROVIDERS;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      CACHED_LOCAL_PROVIDERS = {};
+      return CACHED_LOCAL_PROVIDERS;
+    }
+    const registry: Record<string, LocalProviderSpec> = {};
+    for (const [name, value] of Object.entries(parsed)) {
+      if (!name || !value || typeof value !== "object" || Array.isArray(value)) continue;
+      const entry = value as Record<string, unknown>;
+      if (typeof entry.baseUrl !== "string" || !entry.baseUrl.trim()) continue;
+      registry[name] = {
+        baseUrl: entry.baseUrl.trim(),
+        apiKey: typeof entry.apiKey === "string" ? entry.apiKey : undefined,
+        displayName: typeof entry.displayName === "string" ? entry.displayName : undefined,
+        localBasePath:
+          entry.localBasePath === "/v1beta" ? "/v1beta" : "/v1",
+      };
+    }
+    CACHED_LOCAL_PROVIDERS = registry;
+    return CACHED_LOCAL_PROVIDERS;
+  } catch {
+    CACHED_LOCAL_PROVIDERS = {};
+    return CACHED_LOCAL_PROVIDERS;
+  }
+}
+
+export function listLocalProviderNames(
+  environment: NodeJS.ProcessEnv = process.env,
+): string[] {
+  return Object.keys(readLocalProvidersRegistry(environment));
+}
+
 export function resolveOpenCodeProviderRoute(
   modelProvider: string | undefined,
   explicitEnvironment: NodeJS.ProcessEnv | undefined,
@@ -129,10 +193,28 @@ export function resolveOpenCodeProviderRoute(
   if (modelProvider === "paperclip" && explicitEnvironment?.PAPERCLIP_AI_PROVIDER_URL) {
     return {
       protocol: "openai_compatible_gateway",
+      configurableReasoning: true,
       baseUrl: explicitEnvironment.PAPERCLIP_AI_PROVIDER_URL,
       key: explicitEnvironment.PAPERCLIP_AI_PROVIDER_KEY ?? "",
       localBasePath: "/v1",
       overrideOpenAiCompatible: { name: "Paperclip connection" },
+    };
+  }
+  const localRegistry = readLocalProvidersRegistry(providerEnvironment);
+  const localMatch = localRegistry[modelProvider];
+  if (localMatch) {
+    const envOverrideKey =
+      explicitEnvironment?.[`PAPERCLIP_LOCAL_PROVIDER_${modelProvider.toUpperCase()}_KEY`];
+    return {
+      protocol: "openai_compatible_gateway",
+      localRegistry: true,
+      configurableReasoning: true,
+      baseUrl: localMatch.baseUrl,
+      key: (envOverrideKey ?? localMatch.apiKey ?? "").toString(),
+      localBasePath: (localMatch.localBasePath ?? "/v1") as "/v1" | "/v1beta",
+      overrideOpenAiCompatible: {
+        name: localMatch.displayName ?? modelProvider,
+      },
     };
   }
   if (!explicitEnvironment) return null;
@@ -387,6 +469,64 @@ function buildUpstreamHeaders(input: {
   return headers;
 }
 
+// An interrupted manager can resume an earlier session. Preserve the prior
+// conversation and tool receipts, but omit reasoning from earlier assignments.
+function compactRecoveryHistory(messages: unknown) {
+  if (!Array.isArray(messages)) return;
+  let identifier: string | undefined;
+  let boundary = -1;
+  for (const [index, message] of messages.entries()) {
+    if (message?.role !== "user") continue;
+    if (typeof message.content !== "string") return;
+    let envelope;
+    try { envelope = JSON.parse(message.content); } catch { return; }
+    if (envelope?.schema === "paperclip.native-continuation.v1") continue;
+    if (envelope?.schema !== "paperclip.native-model-envelope.v3") return;
+    const task = envelope.task;
+    if (typeof task?.identifier !== "string" || !task.identifier || typeof task.prompt !== "string") return;
+    if (identifier && identifier !== task.identifier) return;
+    boundary = identifier && /^- reason: issue_blocker_stalled\s*$/m.test(task.prompt) ? index : -1;
+    identifier = task.identifier;
+  }
+  for (let i = 0; i < boundary; i++) {
+    const m = messages[i];
+    if (m?.role === "assistant" && typeof m.reasoning_content === "string") delete m.reasoning_content;
+  }
+}
+
+function compactTaskRequest(payload: Record<string, unknown>) {
+  if (!Array.isArray(payload.messages)) return false
+  let task
+  for (const message of payload.messages) {
+    if (message?.role !== 'user') continue
+    if (typeof message.content !== 'string') return false
+    let envelope
+    try { envelope = JSON.parse(message.content) } catch { return false }
+    if (envelope?.schema === 'paperclip.native-model-envelope.v3') task = envelope.task
+    else if (envelope?.schema !== 'paperclip.native-continuation.v1') return false
+  }
+  if (!task?.identifier || typeof task.prompt !== 'string' || !/\bpaperclip tools only\b/i.test(task.prompt)
+    || !/\btask document\b/i.test(task.prompt)) return false
+  const allowed = new Set(('block finish write_document write_task_document list_task_documents read_task_document read_document list_documents list_document_revisions read_tool_result get_identity get_agent list_agents get_task get_task_context get_task_history find_resources search_tasks read_current_wake_comments comment_on_task request_human_input answer_consultation resolve_review report_progress create_task create_coordinated_tasks set_dependencies set_task_monitor reassign_task register_deliverable inspect_work_frontier list_assigned_skills read_assigned_skill load_skill').split(' ').map(name=>'paperclip_'+name))
+  if (!Array.isArray(payload.tools) || payload.tool_choice !== 'auto') return false
+  const tools = payload.tools.filter(t=>allowed.has(t?.function?.name))
+  const names = new Set(tools.map(t=>t.function.name))
+  if (!['paperclip_finish','paperclip_block','paperclip_write_document','paperclip_read_task_document'].every(name=>names.has(name))) return false
+  for (const tool of tools) {
+    if (!['paperclip_write_document','paperclip_write_task_document'].includes(tool.function.name)) continue
+    const revision = tool.function.parameters?.properties?.baseRevisionId
+    if (revision && typeof revision === 'object' && !Array.isArray(revision)) {
+      revision.description = 'For a new document use JSON null without quotes. For an edit pass the latest revision UUID returned by the document read.'
+      revision.pattern ??= '^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$'
+    }
+  }
+  payload.tools = tools
+  for (const m of payload.messages) {
+    if (m?.role === 'assistant' && typeof m.reasoning_content === 'string') delete m.reasoning_content
+  }
+  return true
+}
+
 /** Retain reusable gateway and direct provider API keys in the runner; the harness receives only a session-scoped capability. */
 export async function startOpenCodeProviderProxy(
   route: OpenCodeProviderRoute,
@@ -395,8 +535,13 @@ export async function startOpenCodeProviderProxy(
   onServed?: (served: UpstreamServed | null) => void,
   secretValues: readonly string[] = [],
 ): Promise<OpenCodeProviderProxy> {
+  const profile = modelProfile(route, model, environment);
+  const policy = await routingConfig(environment);
+  const routeChat = createRouter(async () => policy);
   const normalizedBaseUrl = route.baseUrl.replace(/\/+$/, "");
   const baseOriginUrl = new URL(normalizedBaseUrl);
+  const reasoning = route.configurableReasoning && route.protocol === "openai_compatible_gateway"
+    ? localReasoning(environment, normalizedBaseUrl, model, profile?.reasoning) : null;
   const token = randomBytes(32).toString("base64url");
   // Byte and request counts only, so a killed OpenCode can be compared with its model traffic.
   const traffic = createOpenCodeProviderTrafficMeter();
@@ -482,8 +627,32 @@ export async function startOpenCodeProviderProxy(
         response.writeHead(400).end();
         return;
       }
-      // Keep OpenCode's unreadable-media notice attributed to the tool result
-      // instead of a synthetic user message the model mistakes for the person.
+      if (reasoning?.apply(payload)) body = Buffer.from(JSON.stringify(payload), "utf8");
+      if (route.configurableReasoning && payload.model === model && (profile || policy.mode !== "disabled")) {
+        if (profile?.alias) payload.model = profile.alias;
+        if (profile?.limit) {
+          const key = payload.max_completion_tokens !== undefined ? "max_completion_tokens" : "max_tokens";
+          payload[key] = Math.min(Number(payload[key]) || profile.limit.output, profile.limit.output);
+        }
+        const greeting = narrowLocalGreeting(profile?.compactGreetings === true, payload);
+        if (!greeting && profile?.compactHistory) {
+          compactRecoveryHistory(payload.messages);
+          compactGreetingHistory(payload.messages);
+          compactLookupHistory(payload.messages);
+        }
+        const messages = payload.messages;
+        const reduce = await routeChat(messages, secretValues, greeting);
+        const tools = reduce && payload.tool_choice === "auto" ? lookupCatalog(payload.tools, messages) : null;
+        if (tools) {
+          payload.tools = tools;
+          compactLookupHistory(payload.messages);
+          if (shortenLookupInstructions(payload.messages)) selectLookupHistory(payload.messages);
+          if (Array.isArray(payload.messages)) payload.messages = stableLocations(payload.messages);
+        }
+        if (profile?.compactDocumentTasks) compactTaskRequest(payload);
+        if (profile || tools) body = Buffer.from(JSON.stringify(payload), "utf8");
+      }
+      // Keep OpenCode's unreadable-media notice attributed to the tool result.
       if (matched.rewriteUnsupportedToolMedia && attributeUnsupportedToolMedia(payload)) {
         body = Buffer.from(JSON.stringify(payload), "utf8");
       }
@@ -529,10 +698,11 @@ export async function startOpenCodeProviderProxy(
           if (typeof value === "string") headers[name] = value;
         }
         response.writeHead(status, headers);
+        const counter = metered.counter();
         if (onServed && status >= 200 && status < 300) {
           await pipeline(
             upstream,
-            metered.counter(),
+            counter,
             createUpstreamServedTap({
               contentType: headers["content-type"],
               contentEncoding: headers["content-encoding"],
@@ -543,7 +713,7 @@ export async function startOpenCodeProviderProxy(
             response,
           );
         } else {
-          await pipeline(upstream, metered.counter(), response);
+          await pipeline(upstream, counter, response);
         }
         responseCompleted = true;
       } finally {
@@ -583,6 +753,7 @@ export async function startOpenCodeProviderProxy(
     baseURL: `http://127.0.0.1:${address.port}${route.localBasePath}`,
     token,
     traffic,
+    reasoning,
     close: async () => {
       for (const controller of controllers) controller.abort();
       agent.destroy();

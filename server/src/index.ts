@@ -166,6 +166,10 @@ import { drainHttpRequestWork } from "./middleware/idle-admission.js";
 import { initializeCloudRuntimeConfig } from "./services/cloud-runtime-config.js";
 import { loadCloudBootstrapConfig, loadConfig, type Config } from "./config.js";
 import { logger } from "./middleware/logger.js";
+import { warmClassifierOrSkip } from "./services/classifier-warmup.js";
+import { startCeilingWatch } from "./services/ceiling-watch.js";
+import { startGapWatch } from "./services/gap-watch.js";
+import { startHotReadMetrics } from "./services/hot-read-metrics.js";
 import { startEventLoopStallMonitor } from "./event-loop-stall-monitor.js";
 import { setStartupQueuedRunPassPending, setStartupRecoveryPhase } from "./startup-recovery-state.js";
 import { startupTimeline } from "./startup-timeline.js";
@@ -2248,6 +2252,10 @@ async function startServerWithDatabaseTeardown(
       })
       .then(() => {
         if (!heartbeatSchedulerStopped) startHeartbeatScheduler();
+        warmClassifierOrSkip(logger).catch(() => {});
+        startCeilingWatch(db, logger);
+        startGapWatch(db, logger);
+        startHotReadMetrics(logger);
       }));
   } else {
     // The heartbeat scheduler is disabled, but the orphan-sandbox cleanup sweep

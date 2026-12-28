@@ -1,7 +1,7 @@
 import { TranscriptEntryFocusProvider } from "@/components/task-chat/TranscriptEntryFocus";
 import { AnnouncementVisitProvider } from "./context/AnnouncementVisitContext";
 import { useCoordinatorWorkspaceEnabled } from "./hooks/useCoordinatorWorkspaceEnabled";
-import { lazy, Suspense, useContext, useEffect } from "react";
+import { lazy, Suspense, useState, useContext, useEffect } from "react";
 import { Navigate, Outlet, Route, Routes, useActiveCompanyPrefix, useLocation, useParams } from "@/lib/router";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/i18n";
@@ -26,6 +26,7 @@ import { healthApi } from "./api/health";
 import { CloudAccessGate } from "./components/CloudAccessGate";
 import { ConnectionStatusBanner } from "./components/ConnectionStatusBanner";
 import { resolveShellSelectionLoaded, ShellConfigurationGate } from "./components/ShellConfigurationGate";
+import { PageSkeleton } from "./components/PageSkeleton";
 import { PaperclipLoading } from "./components/AnimatedPaperclipIcon";
 import { QueryErrorState } from "./components/QueryView";
 import { AGENT_FILTER_TABS } from "./lib/agent-filter-tabs";
@@ -59,8 +60,32 @@ const McpConnectPage = lazy(() => import("./pages/McpConnect").then((module) => 
 const McpDevicePage = lazy(() => import("./pages/McpConnect").then((module) => ({ default: module.McpDevicePage })));
 const AssistantConnectionsPage = lazy(() => import("./pages/McpConnect").then((module) => ({ default: module.AssistantConnectionsPage })));
 
-const Issues = lazy(loadIssues);
-const IssueDetail = lazy(loadIssueDetail);
+// Render a local placeholder while the route module loads. Suspending the
+// shell here can delay the first list query through another reveal cycle.
+function taskRoute(load: () => Promise<{ default: React.ComponentType }>, variant: "issues-list" | "detail") {
+  let ready: Awaited<ReturnType<typeof load>> | undefined;
+  return function TaskRoute() {
+    const [route, setRoute] = useState(() => ready);
+    const [failure, setFailure] = useState<{ error: unknown }>();
+    useEffect(() => {
+      if (route) return;
+      let active = true;
+      load().then((module) => {
+        ready = module;
+        if (active) setRoute(module);
+      }, (error) => {
+        if (active) setFailure({ error });
+      });
+      return () => { active = false; };
+    }, [route]);
+    if (failure) throw failure.error;
+    if (!route) return <PageSkeleton variant={variant} />;
+    const Page = route.default;
+    return <Page />;
+  };
+}
+const Issues = taskRoute(loadIssues, "issues-list");
+const IssueDetail = taskRoute(loadIssueDetail, "detail");
 const AgentChats = lazy(() => import("./pages/AgentChats").then((module) => ({ default: module.AgentChats })));
 const AgentChat = lazy(loadAgentChat);
 const IssueChatLongThreadPerf = import.meta.env.DEV

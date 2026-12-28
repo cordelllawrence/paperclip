@@ -1,3 +1,4 @@
+import { modelProfile } from "./model-profile.js";
 import { OPENCODE_TOOL_CATALOG } from "./tool-catalog.js";
 import { OPENROUTER_ATTRIBUTION_HEADERS } from "../openrouter-attribution.js";
 import { ensurePrivateDirectory, harnessStateSessionDirectoryName, isInside, prepareHarnessStateSessionRoot, resolveHarnessStateDirectory } from "../harness-state-directory.js";
@@ -280,6 +281,7 @@ interface OpenCodeRuntime {
   process: ChildProcess;
   memoryKillProbe: OpenCodeMemoryKillProbe | null;
   providerTraffic: OpenCodeProviderTrafficMeter | null;
+  reasoning: Awaited<ReturnType<typeof startOpenCodeProviderProxy>>["reasoning"];
   bridge: OpenCodeMcpBridge;
   trace: ProviderTraceFileSink | null;
   sensitiveValues: readonly string[];
@@ -724,9 +726,12 @@ class OpenCodeHarnessSession implements HarnessSession {
   /** The active turn, once it has reported its own non-terminal tool work. */
   #toolWorkTurnId: string | null = null;
   #turnReasoningMode: OpenCodeReasoningMode = "default";
+  #documentRepairRequested = false;
   #emptyResponseRecovery: { turnId: string; attempt: 1 | 2; priorMessages: Set<string>; responseStarted: boolean; responseFinished: boolean } | null = null;
   #emptyResponseAckTimer: ReturnType<typeof setTimeout> | undefined;
   #interruptedTurnId: string | null = null;
+  #finishDenial?: { turnId: string; reason: string; count: number };
+  #capDenials = { turnId: "", key: "", ids: new Set<string>() };
   #pendingToolCalls = 0;
   readonly #runningNativeToolParts = new Set<string>();
   readonly #recordedWorkspaceToolParts = new Set<string>();
@@ -980,12 +985,14 @@ class OpenCodeHarnessSession implements HarnessSession {
     const turnId = `turn-${randomBytes(12).toString("hex")}`;
     this.#streamingParts.clear();
     this.#activeTurnId = turnId;
+    this.#runtime.reasoning?.begin(turnId);
     this.#turnStartSourceSeq = this.#sourceSequence;
     this.#terminalBoundaryAligned = false;
     this.#semanticResultTextBoundary = null;
     this.#semanticResultProviderMessageId = null;
     this.#discardedToolDebate = null;
     this.#turnReasoningMode = reasoningMode;
+    this.#documentRepairRequested = false;
     this.#emptyResponseRecovery = null;
     this.#interruptedTurnId = null;
     this.#pendingCompactionId = null;
@@ -1111,7 +1118,9 @@ class OpenCodeHarnessSession implements HarnessSession {
   #failEmptyResponse(turnId: string, message: string): void {
     if (this.#closed || this.#activeTurnId !== turnId || this.#interruptedTurnId === turnId || this.#result !== null || this.#pendingToolCalls > 0 || this.#runningNativeToolParts.size > 0) return;
     this.#liveness.clear(turnId);
-    const code = this.#turnHitOutputLimit(turnId) ? "opencode_output_limit_reached" : "opencode_empty_response";
+    const code = this.#documentRepairRequested && this.#runtime.bridge.hasUnresolvedDocumentEdit()
+      ? "opencode_document_edit_unresolved"
+      : this.#turnHitOutputLimit(turnId) ? "opencode_output_limit_reached" : "opencode_empty_response";
     this.#emit("turn.failed", { status: "failed", error: { code, message, retryable: false } }, { turnId });
     this.#terminalTurns.set(turnId, canonicalJson({ status: "failed" }));
     this.#activeTurnId = null;
@@ -1133,7 +1142,8 @@ class OpenCodeHarnessSession implements HarnessSession {
       ...(stall.providerInflightResponses !== undefined ? { providerInflightResponses: stall.providerInflightResponses } : {}),
     }, { turnId });
     this.#settlePendingRuntimeRequestsForTurn(turnId);
-    this.#emit("turn.failed", { status: "failed", providerTerminalObserved: false, error: { code: stall.code, message } }, { turnId });
+    this.#emit("turn.failed", { status: "failed", providerTerminalObserved: false, error: { code: stall.code, message,
+      ...(stall.code === "opencode_repeated_document_rejection" ? { retryable: false } : {}) } }, { turnId });
     this.#terminalTurns.set(turnId, canonicalJson({ status: "failed" }));
     this.#activeTurnId = null;
     void api(this.#fetch, this.#runtime, `/session/${encodeURIComponent(this.#providerSessionId)}/abort`, { method: "POST" }, 3_000).catch(() => undefined);
@@ -1209,6 +1219,22 @@ class OpenCodeHarnessSession implements HarnessSession {
     if (this.#interruptedTurnId === turnId) return false;
     const recovery = this.#emptyResponseRecovery;
     const boundary = this.#responseBoundary();
+    // Plain text can be promoted to a result without calling the finish tool.
+    // Offer one correction on the same turn and respect duplicate idle events.
+    if (this.#runtime.bridge.hasUnresolvedDocumentEdit()) {
+      if (recovery && !recovery.responseFinished) {
+        if (recovery.responseStarted)
+          this.#armEmptyResponseAckTimer(turnId, "OpenCode became idle during document recovery.");
+        return true;
+      }
+      if (this.#documentRepairRequested) {
+        this.#failEmptyResponse(turnId, "The document edit is still unverified after a correction. Review the latest revision before retrying.");
+      } else {
+        this.#documentRepairRequested = true;
+        this.#requestFinalResponse(turnId, 1, true);
+      }
+      return true;
+    }
     if (this.#completedTextParts.some(part => part.observedSourceSeq > boundary && !this.#isOutputLimited(part) && !this.#isReasoningEcho(part))) return false;
     // Both idle event forms can remain queued from the empty response. Wait
     // for correction evidence. A completed answer part is sufficient even
@@ -1241,12 +1267,14 @@ class OpenCodeHarnessSession implements HarnessSession {
    * Ask for the final response after an empty completion. A turn makes at
    * most two such requests, and the second only after real tool work.
    */
-  #requestFinalResponse(turnId: string, attempt: 1 | 2): void {
+  #requestFinalResponse(turnId: string, attempt: 1 | 2, repairDocument = false): void {
     this.#emptyResponseRecovery = { turnId, attempt, priorMessages: new Set(this.#messageRoles.keys()), responseStarted: false, responseFinished: false };
     for (const part of this.#completedTextParts)
       if (this.#echoesReasoning(part.text, true)) this.#reasoningEchoPartIds.add(part.partId);
     this.#reasoningTexts.clear();
-    this.#emit("harness.diagnostic", attempt === 1
+    this.#emit("harness.diagnostic", repairDocument
+      ? { code: "opencode_document_edit_correction", message: "Requesting one correction for an unresolved document edit." }
+      : attempt === 1
       ? { code: "opencode_empty_response_correction", message: "Requesting one final response after an empty OpenCode completion." }
       : { code: "opencode_empty_response_text_correction", message: "Requesting a plain-text final answer after the correction also came back empty." }, { turnId });
     this.#armEmptyResponseAckTimer(turnId, "OpenCode did not start its requested final response.");
@@ -1262,7 +1290,9 @@ class OpenCodeHarnessSession implements HarnessSession {
     // Never ask for a completion call that this session does not offer.
     const [call, blockedCall] = this.#completionTools;
     const submit = `submit ${call}${blockedCall ? ` (or ${blockedCall} when blocked)` : ""} with the current completion contract`;
-    const prompt = !call
+    const prompt = repairDocument
+      ? "A document edit remains unresolved. Read the latest document on the same task and key. Preserve concurrent changes, merge the requested edit, and save the complete body using latestRevisionId as baseRevisionId and a new idempotency key. Verify the saved revision before claiming completion. If you cannot safely save, report the blocker" + (blockedCall ? " using " + blockedCall : "") + "."
+      : !call
       ? `${opening} Answer this same request again in plain text only. Do not repeat completed actions.`
       : attempt === 1
       ? `${opening} Continue this same request from the work already done. Give the user a concise final answer and ${submit}. Do not repeat completed actions.`
@@ -1712,6 +1742,35 @@ class OpenCodeHarnessSession implements HarnessSession {
     this.#emit("item.completed", {
       kind: "dynamicToolCall", item: { type: "tool_result", id: itemId, tool_use_id: itemId, is_error: true, error: redact(error) },
     }, { turnId, itemId });
+    // BEGIN rejection guard
+    if (!/^Exploration (ended|limit reached)\./.test(error)) {
+      this.#capDenials.ids.clear();
+      return;
+    }
+    const key = canonicalJson([call.tool, call.arguments]);
+    if (this.#capDenials.turnId !== turnId || this.#capDenials.key !== key || !this.#capDenials.ids.size)
+      this.#capDenials = { turnId, key, ids: new Set() };
+    const streak = this.#capDenials;
+    if (streak.ids.has(call.callId)) return;
+    if (streak.ids.size >= 3) return;
+    streak.ids.add(call.callId);
+    if (streak.ids.size !== 3) return;
+    // Allow a parallel save or terminal report to reach dispatch first.
+    setTimeout(() => {
+      if (this.#capDenials !== streak || streak.ids.size !== 3 || this.#activeTurnId !== turnId ||
+          this.#closed || this.#interruptedTurnId === turnId || this.#result !== null ||
+          this.#pendingToolCalls || this.#pendingRuntimeRequests.size || this.#runningNativeToolParts.size ||
+          this.#completionSettlement) {
+        streak.ids.clear();
+        return;
+      }
+      this.#liveness.clear(turnId);
+      this.#failStalledTurn(turnId, {
+        code: "opencode_repeated_exploration_denial", retryAttempts: 3, silentMs: 0,
+        message: "Three identical exploration requests were denied. Review the task context or tool budget before retrying.",
+      });
+    }, 350).unref();
+    // END rejection guard
   }
 
   async dispatchTool(call: {
@@ -1720,6 +1779,8 @@ class OpenCodeHarnessSession implements HarnessSession {
     arguments: unknown;
     signal?: AbortSignal;
   }): Promise<unknown> {
+    this.#capDenials.ids.clear();
+    if (call.tool !== PRP_COMPLETION_TOOL_NAME) this.#finishDenial = undefined;
     this.#pendingToolCalls += 1;
     this.#clearEmptyResponseAckTimer();
     try { return await this.#dispatchToolCall(call); }
@@ -1814,6 +1875,9 @@ class OpenCodeHarnessSession implements HarnessSession {
           this.#resultCallId = call.callId;
           this.#resultTurnId = turnId;
           this.#acceptedReceipt = { turnId, feedback };
+          if (tool === PRP_COMPLETION_TOOL_NAME && this.#completionFeedback) {
+            this.#runtime.reasoning?.accept(turnId, feedback);
+          }
         }
         if (!this.#resultFingerprint) {
           this.#result = structuredClone(validation.result);
@@ -1843,6 +1907,17 @@ class OpenCodeHarnessSession implements HarnessSession {
           nextAction: "This turn’s first accepted report is final. Follow the feedback and send your final response without further tool calls.",
         };
       } catch (error) {
+        const reason = error instanceof Error ? error.message : "";
+        // Compare the controller's unmet requirement, not the generated summary.
+        // Only consecutive finish attempts count. A repair or block stays available.
+        if (tool === PRP_COMPLETION_TOOL_NAME && !(error instanceof OpenCodeStoppedToolError) &&
+            /^(?:The assignee must save a nonempty task document|A document write failed or its current revision could not be verified|Verify the requested sibling edit)/.test(reason)) {
+          const prior = this.#finishDenial;
+          this.#finishDenial = { turnId, reason,
+            count: prior?.turnId === turnId && prior.reason === reason ? prior.count + 1 : 1 };
+        } else {
+          this.#finishDenial = undefined;
+        }
         // A rejected semantic call still completes its tool activity item.
         // Otherwise a later question can appear to have an in-flight tool.
         this.#emit("item.completed", {
@@ -1852,6 +1927,16 @@ class OpenCodeHarnessSession implements HarnessSession {
         }, { turnId, itemId: call.callId }, error instanceof OpenCodeStoppedToolError
           ? { toolStop: { source: "dispatch" } }
           : undefined);
+        if (this.#finishDenial?.count && this.#finishDenial.count >= 3 &&
+            this.#activeTurnId === turnId && this.#interruptedTurnId !== turnId &&
+            !this.#closed && this.#result === null && this.#pendingToolCalls === 1 &&
+            !this.#pendingRuntimeRequests.size && !this.#runningNativeToolParts.size) {
+          this.#liveness.clear(turnId);
+          this.#failStalledTurn(turnId, {
+            code: "opencode_repeated_document_rejection", silentMs: 0, retryAttempts: this.#finishDenial.count,
+            message: "Completion was rejected three times for the same document requirement. " + reason,
+          });
+        }
         throw error;
       } finally {
         if (settle) {
@@ -3027,6 +3112,7 @@ class OpenCodeHarnessSession implements HarnessSession {
     const messageId = text(part.messageID, text(part.messageId)) || null;
     if (turnId === this.#activeTurnId && ["tool", "tool-call", "tool_call"].includes(partType)) {
       if (text(record(part.state).status) === "running") {
+        if (!String(part.tool ?? part.name ?? "").startsWith("paperclip_")) this.#capDenials.ids.clear();
         this.#runningNativeToolParts.add(partId);
         this.#clearEmptyResponseAckTimer();
       } else this.#runningNativeToolParts.delete(partId);
@@ -3427,9 +3513,12 @@ class OpenCodeHarnessSession implements HarnessSession {
     const pointsBack = selectedText.length <= 120 && !/\]\(|https?:\/\//.test(selectedText)
       && /\b(above|earlier|previous|preceding)\b/i.test(selectedText);
     const preface = !repeatsPreface && (pointsBack || selectedText.length * 2 < prefaceText.length) ? candidatePreface : [];
-    const text = preface.length
-      ? [...preface, selected].map((part) => part.text.trim()).filter(Boolean).join("\n\n")
-      : selected.text;
+    // Preserve supporting paragraphs and links when the post-tool answer
+    // repeats one complete paragraph. Substrings and revisions stay distinct.
+    const text = !preface.length ? selected.text
+      : prefaceText.split(/\r?\n[ \t]*\r?\n/).some(paragraph => paragraph.trim() === selectedText)
+        ? prefaceText
+        : [prefaceText, selectedText].filter(Boolean).join("\n\n");
     this.#emit(
       "item.completed",
       {
@@ -3552,6 +3641,7 @@ async function startRuntime(input: {
     input.options.environment,
     providerEnvironment,
   );
+  const profile = modelProfile(providerRoute, providerModelId, providerEnvironment);
   let isolatedHome: string | undefined;
   let bridge: OpenCodeMcpBridge | undefined;
   let providerProxy: Awaited<ReturnType<typeof startOpenCodeProviderProxy>> | null = null;
@@ -3586,6 +3676,10 @@ async function startRuntime(input: {
       mkdir(cacheHome, { recursive: true, mode: 0o700 }),
       realpath(input.cwd),
       startOpenCodeMcpBridge({
+        internalOnly: input.options.environment?.PAPERCLIP_TASK_TOOLS_ONLY === "1",
+        scopeCallIds: true,
+        compactToolOutput: profile?.compactToolOutput,
+        explorationLimit: (input.options.environment?.PAPERCLIP_LIMIT_EXPLORATION ?? process.env.PAPERCLIP_LIMIT_EXPLORATION) === "1" ? 4 : undefined,
         tools: input.options.dynamicTools,
         advertiseAssignedToolAliases: true,
         addCompletionTools: input.options.addCompletionTools,
@@ -3712,12 +3806,11 @@ async function startRuntime(input: {
       && parsedOutputLimit <= validContextWindow
         ? parsedOutputLimit
         : 0;
-    const modelLimit =
-      validContextWindow !== undefined
+
+    const modelLimit = profile?.limit
+      ?? (validContextWindow !== undefined
         ? { context: validContextWindow, output: validOutputLimit }
-        : modelProvider === "paperclip"
-          ? { context: 128_000, output: 0 }
-          : undefined;
+        : modelProvider === "paperclip" ? { context: 128_000, output: 0 } : undefined);
 
     const config = {
       $schema: "https://opencode.ai/config.json",
@@ -3762,9 +3855,20 @@ async function startRuntime(input: {
       tools: {
         question: true,
       },
-      permission: {
+      ...(profile?.compactToolOutput ? {
+        tool_output: { max_bytes: 4096, max_lines: 100 },
+        compaction: { auto: true },
+      } : {}),
+      permission: input.options.environment?.PAPERCLIP_TASK_TOOLS_ONLY === "1" ? {
+        "*": "deny",
+        bash: "deny", task: "deny", edit: "deny", webfetch: "deny",
+        read: "deny", glob: "deny", grep: "deny", external_directory: "deny",
+        "paperclip_*": "allow", "mcp__paperclip__*": "allow",
+      } : {
         "*": input.options.permissionMode ?? "allow",
         question: "allow",
+        ...(input.options.environment?.PAPERCLIP_NO_SHELL === "1" ? { bash: "deny" } : {}),
+        ...(input.options.environment?.PAPERCLIP_NO_SUBAGENTS === "1" ? { task: "deny" } : {}),
         "paperclip_*": "allow",
         "mcp__paperclip__*": "allow",
         external_directory: externalDirectories,
@@ -3932,6 +4036,7 @@ async function startRuntime(input: {
       process: child,
       memoryKillProbe,
       providerTraffic: providerProxy?.traffic ?? null,
+      reasoning: providerProxy?.reasoning ?? null,
       bridge: activeBridge,
       trace: input.trace,
       sensitiveValues,

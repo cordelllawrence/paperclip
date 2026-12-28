@@ -9,9 +9,14 @@ export function openCodeProxyToolNotification(input: {
     throw new Error("OpenCode tool activity omitted its bound identity");
   const type = ({ builtin: "builtinToolCall", mcp: "mcpToolCall", dynamic: "dynamicToolCall", process: "commandExecution" } as Record<string, string>)[String(p.transport)];
   if (!type) throw new Error("OpenCode tool activity has an unsupported transport");
+  // Never forward a provider path or raw tool arguments as a document identity.
+  const documentWrite = typeof p.name === "string" && /^(?:paperclip_)?write_(?:task_)?document$/.test(p.name);
+  const target = documentWrite && typeof p.target === "string" && /^document:[a-f0-9]{64}$/.test(p.target)
+    ? p.target : null;
   return { method: `item/${phase}`, params: {
     threadId: input.threadId, turnId: input.turnId, itemId: p.executionId,
     item: { id: p.executionId, type, tool: p.name, server: p.namespace,
+      ...(target ? { target } : {}),
       readOnlyHint: p.readOnly, status: p.status, durationMs: p.durationMs, exitCode: p.exitCode,
       ...(typeof p.parentItemId === "string" && p.parentItemId ? { parentItemId: p.parentItemId } : {}),
       // This is the already bounded provider-visible result, not raw input or a private trace.

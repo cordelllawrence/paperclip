@@ -197,7 +197,18 @@ export function createHeartbeatInstructionWorkingCopy(input: InstructionWorkingC
             observabilityCompatibilityKey: input.observabilityCompatibilityKey,
             priorExecution: parseNativeExecutionInput(priorFileInput), companyId: agent.companyId, agentId: agent.id,
             executionWorkspaceId: persistedExecutionWorkspace?.id ?? readRun().id, workspace: executionWorkspace,
-            environmentId: executionTarget?.environmentId ?? null, target: executionTarget, runId: readRun().id, preparationKey: instructionPreparationKey, forceRetirement: !taskSessionForRun,
+            environmentId: executionTarget?.environmentId ?? null, target: executionTarget, runId: readRun().id, preparationKey: instructionPreparationKey,
+            // Status changes and answers can change the turn context. Retire the previous
+            // instruction copy before composing the reply, while the normal
+            // collection and ownership checks are still available.
+            forceRetirement: !taskSessionForRun || (
+              parseObject(priorFileInput.provider).kind === "opencode" &&
+              (context.wakeReason === "issue_status_changed" || (
+                context.interactionStatus === "answered" &&
+                context.interactionKind === "ask_user_questions" &&
+                typeof context.interactionId === "string"
+              ))
+            ),
             adopt: async previousRunId => {
               instructionCopy = await instructionCopies.adopt({ companyId: agent.companyId, agentId: agent.id,
                 runId: readRun().id, previousRunId, target: executionTarget, cwd: executionWorkspace.cwd, allowRetirementHandoff: true });

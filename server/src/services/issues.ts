@@ -1,5 +1,7 @@
+import { statusDecisions } from "@paperclipai/db";
 import { recordMcpAttachmentCleanup, type McpAttachmentCleanup } from "./public-mcp/upload-cleanup.js";
 import { assertAgentBatchEditInteraction, assertAgentInteraction } from "./agent-interaction-policy.js";
+import { assertCompletionArtifact, assertManagerConsultationIfDecisionShaped } from "./completion-document-gate.js";
 import { instancePublicOrigin, mayContainInventedHostLink, relativizeInventedHostLinks } from "./agent-invented-host-links.js";
 import { currentPluginInteractionOrigin } from "./plugin-interaction-context.js";
 import type { IssueDisplayStatus, IssueInboxArchiveFilter } from "@paperclipai/shared";
@@ -14077,6 +14079,46 @@ export function issueService(db: Db, options?: IssueServiceOptions) {
         if (beforeLockedUpdate) {
           await beforeLockedUpdate(tx, receiptExisting, patch);
         }
+        if ((patch.status ?? receiptExisting.status) === "done" && receiptExisting.status !== "done") {
+          // Native settlement can release execution ownership before projecting
+          // Done. Bind proof to the decision in this transaction, without
+          // turning that completed run into a live API actor.
+          const [decision] = !actorRunId && patch.lastStatusDecisionId
+            ? await tx.select({runId: statusDecisions.runId}).from(statusDecisions).where(and(
+                eq(statusDecisions.id, patch.lastStatusDecisionId),
+                eq(statusDecisions.companyId, receiptExisting.companyId),
+                eq(statusDecisions.issueId, receiptExisting.id),
+                eq(statusDecisions.toStatus, "done"),
+              )).limit(1) : [];
+          const gate = await assertCompletionArtifact({
+            runId: actorRunId ?? decision?.runId ?? receiptExisting.executionRunId,
+            db: tx as Db,
+            issue: {
+              id: receiptExisting.id,
+              companyId: receiptExisting.companyId,
+              description: receiptExisting.description,
+              assigneeAgentId: receiptExisting.assigneeAgentId,
+              parentId: receiptExisting.parentId,
+            },
+            actorAgentId,
+            actorUserId,
+          });
+          if (!gate.ok) {
+            throw unprocessable(gate.message!, { code: gate.code, ...(gate.details ?? {}) });
+          }
+          const managerGate = await assertManagerConsultationIfDecisionShaped({
+            db: tx as Db,
+            issue: {
+              id: receiptExisting.id,
+              companyId: receiptExisting.companyId,
+              description: receiptExisting.description,
+            },
+          });
+          if (!managerGate.ok) {
+            throw unprocessable(managerGate.message!, { code: managerGate.code, ...(managerGate.details ?? {}) });
+          }
+        }
+
         if (issueData.executionPolicy !== undefined) assertQualityReviewPolicyMutation({ previousPolicy: receiptExisting.executionPolicy, nextPolicy: issueData.executionPolicy, actorAgentId, actorUserId });
         if ((patch.status ?? receiptExisting.status) === "done" &&
             (receiptExisting.status !== "done" || issueData.executionPolicy !== undefined)) {

@@ -157,6 +157,78 @@ afterAll(async () => {
 });
 
 describe("OpenCodeServerDriver", () => {
+  it.each([true, false])("bounds repeated document rejection but allows a changed requirement (same=%s)", async same => {
+    const root = await mkdtemp(join(tmpdir(), "finish-loop-"));
+    roots.push(root);
+    let calls = 0;
+    const driver = new OpenCodeServerDriver({
+      model: "openrouter/test-model", command: fixture, runtimeDirectory: root,
+      environment: { PATH: process.env.PATH },
+      completionFeedback: async () => {
+        calls++;
+        if (calls === 4) return "Accepted.";
+        throw new Error("The assignee must save a nonempty task document keyed " + (same ? "draft" : "draft" + calls));
+      },
+    });
+    const session = await driver.openSession({ runId: "finish-loop", normalizedSessionId: "finish-loop", workingDirectory: root });
+    try {
+      await session.startTurn({ message: { role: "user", text: "document-rejection-loop" } });
+      const events = await collectTurnEvents(session.events());
+      expect(calls).toBe(same ? 3 : 4);
+      expect(events.some(e => e.eventType === "run.result.proposed")).toBe(!same);
+      if (same) expect(events.at(-1)!.payload.error).toMatchObject({ code: "opencode_repeated_document_rejection", retryable: false });
+    } finally { await session.close({ reason: "test" }); }
+  });
+
+  it.each([true, false])("repairs an unresolved document once before accepting plain text (saved=%s)", async saved => {
+    const root = await mkdtemp(join(tmpdir(), "document-repair-"));
+    roots.push(root);
+    let writes = 0;
+    const driver = new OpenCodeServerDriver({
+      model: "openrouter/test-model", command: fixture, runtimeDirectory: root,
+      environment: { PATH: process.env.PATH },
+      dynamicTools: [{ name: "write_document", inputSchema: { type: "object", required: ["key"], properties: { key: { type: "string" } } } }],
+      dynamicToolHandler: async () => ++writes > 1 && saved
+        ? { disposition: "applied", document: { latestRevisionId: "new" } }
+        : { success: false, error: "conflict" },
+    });
+    const session = await driver.openSession({ runId: "edit", normalizedSessionId: "edit", workingDirectory: root });
+    try {
+      await session.startTurn({ message: { role: "user", text: "document-conflict" } });
+      const events = await collectTurnEvents(session.events());
+      expect(writes).toBe(2);
+      expect(events.at(-1)!.eventType, JSON.stringify(events.at(-1)!.payload)).toBe(saved ? "turn.completed" : "turn.failed");
+      expect(events.filter(e => e.payload.code === "opencode_document_edit_correction")).toHaveLength(1);
+      if (!saved) {
+        expect(events.at(-1)!.payload.error).toMatchObject({ code: "opencode_document_edit_unresolved", retryable: false });
+        expect(events.some(e => e.eventType === "run.result.proposed")).toBe(false);
+      }
+    } finally {
+      await session.close({ reason: "test" });
+    }
+  });
+
+  it.each(["same","pages","progress","save"])("limits identical exploration rejections: %s", async mode => {
+    const root = await mkdtemp(join(tmpdir(), "pc-cap-loop-")); roots.push(root);
+    const driver = new OpenCodeServerDriver({
+      model:"openrouter/test-model", command:fixture, runtimeDirectory:root,
+      environment:{ PATH:process.env.PATH, PAPERCLIP_LIMIT_EXPLORATION:"1" },
+      dynamicTools:["search_tasks","write_document"].map(name => ({name,inputSchema:{type:"object"}})),
+      dynamicToolHandler:async () => "ok",
+    });
+    const session = await driver.openSession({runId:"loop",normalizedSessionId:"loop",workingDirectory:root});
+    try {
+      await session.startTurn({message:{role:"user",text:"cap-loop-"+mode}});
+      const events = await collectTurnEvents(session.events());
+      const terminal = events.at(-1)!;
+      expect(terminal.eventType).toBe(mode === "same" ? "turn.failed" : "turn.completed");
+      if (mode === "same") {
+        expect(terminal.payload.error).toMatchObject({code:"opencode_repeated_exploration_denial"});
+        expect(events.some(e => e.eventType === "run.result.proposed")).toBe(false);
+      }
+    } finally { await session.close({reason:"test"}); }
+  });
+
   it("bounds schema rejection errors in events and transcript without changing the MCP receipt", async () => {
     await chmod(fixture, 0o755);
     const root = await mkdtemp(join(tmpdir(), "paperclip-large-rejection-")); roots.push(root);
@@ -1150,6 +1222,51 @@ describe("OpenCodeServerDriver", () => {
     }
   });
 
+  it("projects a registry profile into isolated limits without exposing the profile to tools", async () => {
+    await chmod(fixture, 0o755);
+    const root = await mkdtemp(join(tmpdir(), "paperclip-profile-"));
+    roots.push(root);
+    const baseUrl = "http://example.test/v1";
+    const limit = { context: 32768, input: 24000, output: 4096 };
+    const driver = new OpenCodeServerDriver({
+      model: "office/team/model", runtimeDirectory: root, command: fixture,
+      environment: { PATH: process.env.PATH, ...configuredEnvironmentProjection({
+        PAPERCLIP_LOCAL_PROVIDERS: JSON.stringify({ office: { baseUrl } }),
+        PAPERCLIP_OPENCODE_MODEL_PROFILE: JSON.stringify({ baseUrl, model: "team/model", alias: "alternate", limit, compactToolOutput: true }),
+      }) },
+    });
+    const session = await driver.openSession({ runId: "profile", normalizedSessionId: "profile", workingDirectory: root });
+    try {
+      const config = JSON.parse(await readFile(join(root, "profile", "config", "opencode", "opencode.json"), "utf8"));
+      expect(config.tool_output).toEqual({ max_bytes: 4096, max_lines: 100 });
+      expect(config.compaction).toEqual({ auto: true });
+      expect(config.provider.office.models["team/model"].limit).toEqual(limit);
+      expect(config.model).toBe("office/team/model");
+      const env = JSON.parse(await readFile(join(root, "profile", "data", "fake-environment.json"), "utf8"));
+      expect(env.keys).not.toContain("PAPERCLIP_OPENCODE_MODEL_PROFILE");
+    } finally { await session.close({ reason: "test" }); }
+  });
+
+  it.each([
+    [{ PAPERCLIP_TASK_TOOLS_ONLY: "1" }, { "*": "deny", bash: "deny", task: "deny", external_directory: "deny", "paperclip_*": "allow" }],
+    [{ PAPERCLIP_NO_SHELL: "1" }, { "*": "allow", bash: "deny" }],
+    [{ PAPERCLIP_NO_SUBAGENTS: "1" }, { "*": "allow", task: "deny" }],
+  ] as const)("applies configured OpenCode restrictions %j", async (flags, expected) => {
+    await chmod(fixture, 0o755);
+    const root = await mkdtemp(join(tmpdir(), "paperclip-task-permissions-"));
+    roots.push(root);
+    const driver = new OpenCodeServerDriver({
+      model: "paperclip/team/model", runtimeDirectory: root, command: fixture,
+      environment: { PATH: process.env.PATH, ...configuredEnvironmentProjection(flags),
+        PAPERCLIP_AI_PROVIDER_URL: "https://gateway.example/v1", PAPERCLIP_AI_PROVIDER_KEY: "test" },
+    });
+    const session = await driver.openSession({ runId: "scope", normalizedSessionId: "scope", workingDirectory: root });
+    try {
+      const config = JSON.parse(await readFile(join(root, "scope", "config", "opencode", "opencode.json"), "utf8"));
+      expect(config.permission).toMatchObject(expected);
+    } finally { await session.close({ reason: "test" }); }
+  });
+
   it("projects a custom connection into the isolated OpenCode config", async () => {
     await chmod(fixture, 0o755);
     const root = await mkdtemp(join(tmpdir(), "paperclip-opencode-routing-"));
@@ -1163,6 +1280,9 @@ describe("OpenCodeServerDriver", () => {
     const session = await driver.openSession({ runId: "routing", normalizedSessionId: "routing", workingDirectory: root });
     try {
       const configPath = join(root, "routing", "config", "opencode", "opencode.json");
+      const unconfigured = JSON.parse(await readFile(configPath, "utf8"));
+      expect(unconfigured).not.toHaveProperty("tool_output");
+      expect(unconfigured).not.toHaveProperty("compaction");
       expect(JSON.parse(await readFile(configPath, "utf8"))).toMatchObject({
         model: "paperclip/team/model-alias", small_model: "paperclip/team/model-alias", plugin: [],
         provider: { paperclip: { npm: "@ai-sdk/openai-compatible", options: { baseURL: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/v1$/), apiKey: expect.any(String) }, models: { "team/model-alias": { name: "team/model-alias" } } } },
@@ -2180,9 +2300,10 @@ describe("OpenCodeServerDriver", () => {
     expect(environment.projectConfigDisabled).toBe("true");
     expect(environment.modelsFetchDisabled).toBe("true");
     expect(environment.defaultPluginsDisabled).toBe("true");
-    expect(mcpEvidence.tools).toEqual(
-      expect.arrayContaining(["paperclip_finish", "paperclip_block"]),
-    );
+    // The fixture records the raw MCP catalog. OpenCode adds the server prefix once.
+    expect(mcpEvidence.tools).toEqual(expect.arrayContaining(["finish", "block"]));
+    expect(mcpEvidence.tools).not.toContain("paperclip_finish");
+    expect(mcpEvidence.tools).not.toContain("paperclip_block");
     expect(config).toContain("openrouter/deepseek/deepseek-v4-flash-0731");
     expect(config).toContain('"*": "allow"');
     expect(JSON.parse(config).permission.external_directory).toMatchObject({ "*": "deny", [`${workspace}/**`]: "allow" });
@@ -4000,7 +4121,7 @@ describe("OpenCodeServerDriver", () => {
     }
   });
 
-  it("uses provider structure rather than prose length to select a post-tool answer", async () => {
+  it.each(["original", "repeat-status"])("settles the post-tool answer once (%s)", async (scenario) => {
     await chmod(fixture, 0o755);
     const root = await mkdtemp(join(tmpdir(), "paperclip-opencode-driver-"));
     const workspace = await mkdtemp(
@@ -4022,7 +4143,7 @@ describe("OpenCodeServerDriver", () => {
       workingDirectory: workspace,
     });
     await session.startTurn({
-      message: { role: "user", text: "final-after-tool-commentary" },
+      message: { role: "user", text: `final-after-tool-commentary ${scenario}` },
     });
     const events = await collectTurnEvents(session.events());
     const finalMessages = events.filter(
@@ -4035,7 +4156,9 @@ describe("OpenCodeServerDriver", () => {
     // Structure cannot tell commentary from an answer, so the saved reply keeps
     // all prose written after the last work tool, in order, as the person saw it.
     expect(finalMessages[0]?.payload.text).toBe(
-      "This deliberately long pre-tool commentary discusses possible schema corrections, retries, compatibility details, and several implementation alternatives, but it is not the provider's final response.\n\nThis is the complete substantive answer emitted after the accepted completion tool call.",
+      scenario === "repeat-status"
+        ? "I checked the current task.\n\nEX-42 is done.\n\nSee [evidence](/EX/issues/EX-42) for the review."
+        : "This deliberately long pre-tool commentary discusses possible schema corrections, retries, compatibility details, and several implementation alternatives, but it is not the provider's final response.\n\nThis is the complete substantive answer emitted after the accepted completion tool call.",
     );
     await session.close({ reason: "test" });
   });

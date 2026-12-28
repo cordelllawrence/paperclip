@@ -53,6 +53,15 @@ describe("native final-response feedback", () => {
     } }) as { downloadPath: string };
     return { ...done, evidence: [{ ref: `${receipt.downloadPath}#download` }] };
   }
+  it("waits for active children even without explicit dependencies", async () => {
+    const parent = await fixture();
+    const child = await fixture(parent.companyId);
+    await db.update(issues).set({ parentId: parent.issueId }).where(eq(issues.id, child.issueId));
+    await expect(nativeCompletionFeedback(db, parent.runId, done)).rejects.toThrow(/child task.*active/i);
+    await db.update(issues).set({ status: "done" }).where(eq(issues.id, child.issueId));
+    await expect(nativeCompletionFeedback(db, parent.runId, done)).resolves.toContain("Completion report accepted");
+  });
+
   it("refuses to finish a task while its PR deliverable is open, even if metadata claims merged", async () => {
     const value = await fixture();
     const resolve = vi.fn().mockResolvedValue("open");

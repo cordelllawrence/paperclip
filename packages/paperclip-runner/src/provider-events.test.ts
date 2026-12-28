@@ -2159,3 +2159,15 @@ describe("edit file changes", () => {
     });
   });
 });
+
+it("correlates OpenCode write retries without exposing the document input", () => {
+  const event = (taskId: string, body: string) => canonicalProviderEventsFromOpenCodePart({
+    type: "tool", id: "edit", tool: "paperclip_write_task_document",
+    state: { status: "completed", input: { taskId, key: "private-key", body } },
+  })[0]!.payload;
+  const first = event("a", "private-body");
+  expect(first.target).toMatch(/^document:[0-9a-f]{64}$/);
+  expect(first.target).toBe(event("a", "retry").target);
+  expect(first.target).not.toBe(event("b", "retry").target);
+  expect(JSON.stringify(first)).not.toContain("private-");
+});

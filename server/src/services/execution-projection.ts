@@ -669,6 +669,10 @@ export function projectExecution(
       projection.nextAction = null;
       return set("completed", "Continued in another run");
     }
+    if (recoveryAction.cause === "native_session_retry_exhausted") {
+      projection.nextAction = "Check the saved documents. The session timed out and automatic replay stopped to protect prior work.";
+      return set("recovery_needed", "Session retries exhausted");
+    }
     // Diagnostic projection only: no user decision or replay affordance.
     return set("recovery_needed", "Stopped");
   }
@@ -755,6 +759,32 @@ export function projectExecution(
     projection.nextAction = "Waiting for the live workspace holder to finish; the scheduled check will revalidate ownership.";
     return set("retry_scheduled", "Waiting for workspace");
   }
+  // Distinguish technical recovery from a user question or approval.
+  if (coordinator?.phase === "terminal_failure" && !successorRunId &&
+      (!recoveryAction || ["active", "escalated"].includes(recoveryAction.status ?? ""))) {
+    const cause = coordinator.failureCode;
+    const label = cause === "native_session_retry_exhausted" ? "Session retries exhausted"
+      : cause === "native_continuation_requires_reconciliation" ? "Session recovery needed"
+      : cause === "native_finalization_retry_exhausted" ? "Completion checks failed"
+      : cause === "completion_missing_document" || cause === "completion_document_by_other_agent"
+        ? "Document correction needed" : null;
+    if (label) {
+      projection.cause = cause;
+      projection.recoveryOwner = "board";
+      projection.retryAt = null;
+      projection.permittedActions.push("inspect_recovery");
+      projection.nextAction = cause === "native_session_retry_exhausted"
+        ? "Check saved task documents before retrying. The session ended before completion was confirmed."
+        : text(detail.message) ?? recoveryAction?.nextAction ?? projection.nextAction;
+      return set("recovery_needed", label);
+    }
+  }
+  // A terminal run status wins over any coordinator.phase label. Without
+  // this guard a run that ended with native_finalization_missing — where
+  // the finalization coordinator never advanced past retryable_failure —
+  // keeps reporting "Reconnecting" indefinitely.
+  if (["failed", "cancelled", "timed_out", "interrupted"].includes(run.status))
+    return set("failed", run.status === "cancelled" ? "Cancelled" : "Failed");
   // Cleanup can fail before a finalization coordinator exists. The missing
   // row must not turn a quarantined native session into an ordinary Retry.
   const cleanupQuarantined = run.runtimeMode === "native" &&

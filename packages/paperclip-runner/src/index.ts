@@ -180,3 +180,4 @@ export {
   REQUEST_HUMAN_INPUT_DECISION_VIEW_DESCRIPTION_SUFFIX,
   withInteractiveDecisionViewRequestHumanInput,
 } from "./protocol-actions/request-human-input.js";
+export { runSystemOne } from "./systemone.js";

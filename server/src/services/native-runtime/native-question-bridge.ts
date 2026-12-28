@@ -1,3 +1,4 @@
+import { organizationalRouting } from "../organizational-routing.js";
 import { notifyLiveRunRecovery } from "../live-run-recovery-notifications.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
@@ -201,6 +202,10 @@ export async function projectNativeRuntimeRequest(input: {
     { supersedePendingSiblingInteractions: false, allowAgentHumanOnlyQuestion: true },
   ) as AskUserQuestionsInteraction;
   if (!existing) {
+    void organizationalRouting(input.db, input.binding, "native", {
+      question: questionSet.questions.map(q => q.prompt).join("\n"),
+      options: questionSet.questions.flatMap(q => q.options?.map(o => o.label) ?? []),
+    });
     await logActivity(input.db, {
       companyId: input.binding.companyId,
       actorType: "agent",

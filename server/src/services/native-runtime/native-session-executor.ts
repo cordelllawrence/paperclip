@@ -1,3 +1,4 @@
+import { nativeFailureDiagnostic } from "./native-failure-diagnostic.js";
 import { currentControllerProcess } from "../controller-process-identity.js";
 import { assertHostProcessAllowed, hostProcessesRestricted } from "@paperclipai/adapter-utils/host-process-policy";
 import { isConfirmedStoppedUnavailablePluginCheckpoint } from "../environment-task-runtime.js";
@@ -13,7 +14,7 @@ import { captureRemoteNativeProviderArtifacts, shareNativeProviderArtifactCaptur
 import { NativeSessionDiagnostics, nativeSessionDiagnostics, type NativeDiagnosticLease } from "./native-session-diagnostics.js";
 import { NATIVE_SANDBOX_DISK_FULL, NATIVE_SANDBOX_DISK_FULL_ACTION, nativeSandboxDiskFullSourceCode } from "./native-sandbox-disk-full.js";
 import { isNativeRunPayloadTooLarge, NATIVE_RUN_PAYLOAD_TOO_LARGE, NATIVE_RUN_PAYLOAD_TOO_LARGE_ACTION } from "./native-run-payload-too-large.js";
-import { runFailureMessage } from "@paperclipai/shared";
+import { questionSetToAskUserQuestionsPayload, runFailureMessage } from "@paperclipai/shared";
 import { recordAgentProviderRateLimits } from "../agent-provider-rate-limits.js";
 import { nativePostResultFailureCategory, type NativePostResultFailureCategory } from "./native-post-result-failure.js";
 import { logger } from "../../middleware/logger.js";
@@ -267,7 +268,7 @@ import type {
   AdapterExecutionResult,
   AdapterRuntimeEvent,
 } from "../../adapters/index.js";
-import type { NativeFinalizationResult } from "@paperclipai/shared";
+import type { AskUserQuestionsPayload, NativeFinalizationResult } from "@paperclipai/shared";
 import type {
   DurablePrpControlPlane,
   DurableRecoveryIdentity,
@@ -2450,19 +2451,7 @@ type RuntimeQuestionFallback = {
     supersedeOnUserComment: false;
     runtimeRequestId: string;
     questionSet: PaperclipQuestionSet;
-    questions: Array<{
-      id: string;
-      prompt: string;
-      helpText?: string;
-      selectionMode: "single" | "multi";
-      required: boolean;
-      options: Array<{
-        id: string;
-        label: string;
-        description?: string;
-        freeText?: boolean;
-      }>;
-    }>;
+    questions: AskUserQuestionsPayload["questions"];
   };
 };
 
@@ -2498,35 +2487,25 @@ export function runtimeQuestionFallbackFromEvent(
   } catch {
     return null;
   }
-  const questions = questionSet.questions.map((question) => ({
-    id: question.id,
-    prompt: question.prompt,
-    ...(question.helpText ? { helpText: question.helpText } : {}),
-    selectionMode:
-      question.answerMode === "multi_select"
-        ? ("multi" as const)
-        : ("single" as const),
-    required: question.required,
-    options:
-      question.answerMode === "text"
-        ? [
-            {
-              id: "__paperclip_text__",
-              label:
-                question.textValidation?.inputType === "integer"
-                  ? "Enter an integer"
-                  : question.textValidation?.inputType === "number"
-                    ? "Enter a number"
-                    : "Enter your answer",
-              freeText: true,
-            },
-          ]
-        : (question.options ?? []).map((option) => ({
-            id: option.id,
-            label: option.label,
-            ...(option.description ? { description: option.description } : {}),
-          })),
-  }));
+  const projected = questionSetToAskUserQuestionsPayload(questionSet);
+  const questions = projected.questions.map((choice, index) => {
+    const question = questionSet.questions[index]!;
+    if (question.answerMode !== "text") return choice;
+    // Preserve the durable text option ID for answers saved before a replay.
+    return {
+      ...choice,
+      options: [{
+        id: "__paperclip_text__",
+        label:
+          question.textValidation?.inputType === "integer"
+            ? "Enter an integer"
+            : question.textValidation?.inputType === "number"
+              ? "Enter a number"
+              : "Enter your answer",
+        freeText: true,
+      }],
+    };
+  });
   return {
     kind: "ask_user_questions",
     idempotencyKey: `runtime-input-durable:v1:${event.runId}:${request.requestId}`,
@@ -2575,12 +2554,14 @@ export async function materializeRuntimeQuestionFallback(input: {
       id: input.binding.issueId,
       companyId: input.binding.companyId,
     },
-    fallback as never,
+    { ...fallback, resolverPolicy: "human_only" } as never,
     {
       agentId: input.binding.agentId,
       runId: input.binding.runId,
       systemId: "native-runtime-question-handoff",
     },
+    // Keep the live bridge’s resolver restriction when the provider stops waiting.
+    { allowAgentHumanOnlyQuestion: true },
   );
   return { fallback, interaction };
 }
@@ -6684,6 +6665,13 @@ async function verifyPriorRunnerdStateForSessionScope(input: {
     if (!sameScope) return "scope_mismatch";
     const lifecycle = runnerdAuthorityLifecycleWithVerifiedBackup(input);
     if (lifecycle === "suspended") return "verified";
+    // A local owner may still be persisting suspension after the run ended.
+    // Only accept a positive suspension proof against the same identity.
+    if (lifecycle === "not_suspended" && !input.retainedWarmOwnerRunId && !input.allowVerifiedBackup &&
+        runnerdAuthorityLifecycle(input.root, input.identity) === "not_suspended") {
+      await new Promise(resolve => setTimeout(resolve, 350));
+      if (runnerdAuthorityLifecycle(input.root, input.identity) === "suspended") return "verified";
+    }
     const directLifecycle = runnerdAuthorityLifecycle(
       input.root,
       input.identity,
@@ -18202,6 +18190,7 @@ async function executePaperclipNativeSessionAttempt(
             retainedRunnerReattachment: input.restartRecovery?.kind === "reattach_remote_runner"
               && input.restartRecovery.runId === input.execution.binding.runId,
             turnTimeoutMs: input.turnTimeoutMs,
+            turnProgressGraceMs: Number(process.env.PAPERCLIP_TURN_PROGRESS_GRACE_SEC ?? 0) * 1000,
             backend:
               input.backend ??
               runnerdBackend ??
@@ -19093,7 +19082,11 @@ async function executePaperclipNativeSessionAttempt(
       const originalMessage = redactOutputText(
         error instanceof Error ? error.message : String(error),
       ).slice(0, 2_000);
-      const message = nativeStartupFailureMessage(sourceFailureCode,
+      const diagnostic = await nativeFailureDiagnostic(
+        input.db, input.execution.binding.companyId, input.execution.binding.runId, originalMessage,
+      ).catch(() => null);
+      const failureCause = diagnostic ? { failureCause: diagnostic.failureCause } : {};
+      const message = diagnostic ? diagnostic.summary + " " + diagnostic.action : nativeStartupFailureMessage(sourceFailureCode,
         redactOutputText(attemptFailure.message).slice(0, 2_000), providerFailure);
       // The stderr tail keeps the error that ended the attempt for diagnostics.
       const sanitizedStderrTail = originalMessage.slice(-4_096);
@@ -19138,7 +19131,7 @@ async function executePaperclipNativeSessionAttempt(
               phase === "retryable_failure" ? "resuming_session" : "blocked",
             failureCode,
             failureDetail: outputRedactor.redact({
-              message,
+              message, ...failureCause,
               ...(providerFailure ? { providerFailure } : {}),
               ...(remoteRunnerRecovery ? { remoteRunnerRecovery } : {}),
               ...(pluginTaskError ? { pluginTaskError } : {}),
@@ -19169,6 +19162,7 @@ async function executePaperclipNativeSessionAttempt(
               nextAction:
                 providerLimit
                   ? providerLimit.nextAction
+                  : diagnostic && exhausted ? diagnostic.action
                   : sourceFailureCode === "native_permission_declined"
                   ? "Provider permission was declined. Inspect the task and give explicit direction before starting further provider work. Automatic recovery is stopped."
                   : sourceFailureCode === "native_provider_approval_required"
@@ -19379,8 +19373,9 @@ async function executePaperclipNativeSessionAttempt(
               costAccountingPending: true,
             } : {}),
             error: message,
-            resultJson: sql`(coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) - 'remoteRunnerRecovery' - 'pluginTaskError')
+            resultJson: sql`(coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) - 'remoteRunnerRecovery' - 'pluginTaskError' - 'failureCause')
               || ${JSON.stringify({
+                ...failureCause,
                 ...(remoteRunnerRecovery ? { remoteRunnerRecovery } : {}),
                 ...(pluginTaskError ? { pluginTaskError } : {}),
               })}::jsonb
@@ -19475,6 +19470,7 @@ async function executePaperclipNativeSessionAttempt(
               statusVersion: failureBlockStatusVersion,
             } } : {}),
             coordinatorAttempt: attempt,
+            ...failureCause,
             sourceFailureCode,
             ...(remoteRunnerRecovery ? { remoteRunnerRecovery } : {}),
             ...(pluginTaskError ? { pluginTaskError } : {}),
@@ -19494,6 +19490,7 @@ async function executePaperclipNativeSessionAttempt(
           nextAction:
             providerLimit
               ? providerLimit.nextAction
+              : diagnostic && exhausted ? diagnostic.action
               : sourceFailureCode === "native_permission_declined"
               ? "Provider permission was declined. Inspect the task and give explicit direction before starting further provider work. Automatic recovery is stopped."
               : sourceFailureCode === "native_provider_approval_required"

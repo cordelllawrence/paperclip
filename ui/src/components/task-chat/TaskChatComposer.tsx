@@ -1,3 +1,4 @@
+import { shouldImplicitlyReopenComment } from "@/lib/comment-reopen";
 import { createUuid } from "@/lib/uuid";
 import { useCurrentAccountGuard } from "@/hooks/useAccountBoundMutation";
 import { ComposerFileDropTarget } from "./ComposerFileDropTarget";
@@ -342,16 +343,6 @@ type QueuedEditBackup = {
 };
 
 /** Local duplicate of IssueChatThread's module-private helper (same rule). */
-function shouldImplicitlyReopenComment(
-  issueStatus: string | undefined,
-  assigneeValue: string,
-) {
-  const resumesToTodo =
-    issueStatus === "done" ||
-    issueStatus === "cancelled" ||
-    issueStatus === "blocked";
-  return resumesToTodo && assigneeValue.startsWith("agent:");
-}
 
 function parseAssigneeValue(value: string): CommentReassignment | undefined {
   if (!value) return { assigneeAgentId: null, assigneeUserId: null };

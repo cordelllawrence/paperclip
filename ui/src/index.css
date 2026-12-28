@@ -3293,6 +3293,11 @@ a.paperclip-mention-chip[data-mention-kind="skill"]::before {
   position: relative;
 }
 
+/* Keep the first line below the controls on hover, focus and wrapped blocks. */
+.paperclip-markdown .paperclip-markdown-codeblock > pre {
+  padding-top: 2.35rem !important;
+}
+
 .paperclip-markdown-codeblock-actions {
   position: absolute;
   top: 0.4rem;
@@ -5121,9 +5126,12 @@ span.paperclip-mention-chip[data-mention-kind="external-object"] {
   width: var(--task-row-control-size);
   height: var(--task-row-control-size);
 }
+/* Fill the empty space around the caret while preserving the 16px tree slot.
+   The side gap ends at the status control. Never extend into the next row. */
 .task-row-refreshed .task-row-disclosure {
-  width: var(--task-row-control-size);
-  height: var(--task-row-control-size);
+  flex: none;
+  width: calc(var(--task-row-control-size) + 2 * var(--task-row-gap));
+  height: min(var(--task-row-height), calc(var(--spacing) * 9));
   min-height: 0;
   padding: 0;
   color: var(--task-row-title-color-read);

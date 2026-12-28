@@ -1,3 +1,4 @@
+import { documentTarget } from "./drivers/opencode/document-delivery.js";
 import { createHash } from "node:crypto";
 import { redactCodexDiagnostic } from "./drivers/codex/diagnostic-redaction.js";
 import { claudeHookCanonicalEvent, codexHookPayload, codexSafetyReviewPayload } from "./governance-events.js";
@@ -1976,7 +1977,7 @@ export function canonicalProviderEventsFromOpenCodePart(
               ? "edit"
               : "execute",
       name: tool || null,
-      target: null,
+      target: documentTarget(tool, state.input),
       namespace: null,
       readOnly: /read|search|grep|find|list|glob/i.test(tool),
       status: toolStatus,

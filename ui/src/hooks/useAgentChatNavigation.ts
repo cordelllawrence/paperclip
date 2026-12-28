@@ -1,3 +1,4 @@
+import { shouldImplicitlyReopenComment } from "@/lib/comment-reopen";
 import { useCallback, useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
@@ -139,7 +140,7 @@ export function useStartAgentChat(companyId: string | null, userId: string | nul
       .join("\n");
     const fullBody = [body.trim(), refLines].filter(Boolean).join("\n\n");
     // A finished or blocked conversation picks up again with a new message, as in the chat itself.
-    const reopen = chat.status === "done" || chat.status === "cancelled" || chat.status === "blocked" ? true : undefined;
+    const reopen = shouldImplicitlyReopenComment(chat.status, "agent:" + agent.id) ? true : undefined;
     await issuesApi.addComment(chat.id, fullBody, reopen, undefined, uploaded.map((attachment) => attachment.id), clientRequestId);
     uploads.current.delete(uploadKey);
     void client.invalidateQueries({ queryKey: queryKeys.issues.comments(chat.id) });

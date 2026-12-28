@@ -70,7 +70,7 @@ describe("usePinnedNavigation", () => {
     api.getPinnedNavigation.mockResolvedValue({ pins: null, updatedAt: null });
     const view = mount(client);
     await view.render(); await flush();
-    expect(view.ref.current!.pins).toEqual(["/apps"]);
+    expect(view.ref.current!.pins).toEqual(["/dashboard", "/projects", "/agents/all", "/artifacts", "/apps"]);
     expect(api.updatePinnedNavigation).not.toHaveBeenCalled();
     await view.unmount();
   });

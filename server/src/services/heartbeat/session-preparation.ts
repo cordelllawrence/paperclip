@@ -1,6 +1,6 @@
 import { isNativeSessionId } from "../native-runtime/index.js";
-import { and, desc, eq } from "drizzle-orm";
-import { agentConfigRevisions, type Db, type agents, type agentTaskSessions, type heartbeatRuns, type issues, type projects } from "@paperclipai/db";
+import { and, desc, eq, lt, sql } from "drizzle-orm";
+import { agentConfigRevisions, type Db, type agents, type agentTaskSessions, heartbeatRuns, type issues, type projects } from "@paperclipai/db";
 import type { AiConnectionBinding, AiRuntimeConnectionBinding } from "@paperclipai/shared";
 import { getServerAdapter } from "../../adapters/index.js";
 import type { prepareManagedAiRuntime } from "../ai-connection-runtime.js";
@@ -89,6 +89,23 @@ export async function prepareHeartbeatSession(db: Db, input: HeartbeatSessionPre
     const canRefresh = typeof capability === "function" ? capability(runtimeConfig) : capability === true;
     return !canRefresh;
   })();
+  // OpenCode displays its provider session ID separately from the native
+  // session UUID. A failed attempt need not advance taskSession.lastRunId.
+  const display = taskSession?.sessionDisplayId;
+  if (agent.adapterType === "paperclip_runner" && issueRef && display?.startsWith("ses_") &&
+      !explicitResumeSessionParams && !explicitResumeSessionDisplayId &&
+      !shouldResetTaskSessionForWake(context) && !willForceFreshForToolRefresh) {
+    const [prior] = await db.select({
+      overflow: sql<boolean>`${heartbeatRuns.resultJson} #>> '{providerFailure,providerCode}' = 'ContextOverflowError'`,
+    }).from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, agent.companyId),
+      eq(heartbeatRuns.agentId, agent.id),
+      eq(heartbeatRuns.issueId, issueRef.id),
+      lt(heartbeatRuns.createdAt, run.createdAt),
+      sql`coalesce(${heartbeatRuns.sessionIdAfter}, ${heartbeatRuns.sessionIdBefore}) = ${display}`,
+    )).orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1);
+    if (prior?.overflow === true) context.forceFreshSession = true;
+  }
   const earlyResetTaskSession =
     context.workspaceSelectionChanged === true ||
     willForceFreshForToolRefresh ||

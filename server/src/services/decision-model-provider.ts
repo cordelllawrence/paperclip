@@ -1,3 +1,4 @@
+import { runSystemOne } from "../vendor/paperclip-runner/index.js";
 import { OPENROUTER_ATTRIBUTION_HEADERS } from "@paperclipai/shared/openrouter-attribution";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
@@ -24,6 +25,11 @@ function rejectedResponseData(error: unknown) {
   return {};
 }
 export function decisionReceipt(provider: DecisionProvider, result: unknown): DecisionProviderReceipt {
+  if (provider === "ollama") return {
+    inputTokens: null, outputTokens: null, providerRequestId: null,
+    costCents: "0.0000000", costStatus: "estimated",
+    pricingProvenance: { source: "rate_card", version: "local-no-api-charge-v1", inputCentsPerMillion: "0.0000000" },
+  };
   const value = record(result), usage = record(value.usage), metadata = record(value.providerMetadata);
   const response = record(value.response);
   const headers = record(response.headers);
@@ -41,8 +47,21 @@ export function decisionReceipt(provider: DecisionProvider, result: unknown): De
   return { ...base, costCents: null, costStatus: "unpriced", pricingProvenance: { source: "unknown" } };
 }
 export async function runDecisionProvider(input: {
+  local?: Parameters<typeof runSystemOne>[0] | null;
   provider: DecisionProvider; model: string; apiKey: string; request: DecisionRequest; signal: AbortSignal;
 }, options: { fetch?: typeof fetch } = {}): Promise<DecisionProviderOutcome> {
+  if (input.provider === "ollama") {
+    const receipt = decisionReceipt("ollama", null);
+    if (!input.local || input.local.model !== input.model || input.apiKey || input.signal.aborted)
+      return { receipt, errorCode: input.signal.aborted ? "timeout" : "provider_failed", noProviderWork: true };
+    const answers = await runSystemOne(input.local, input.request, (url, init) =>
+      (options.fetch ?? fetch)(url, { ...init, signal: init?.signal ? AbortSignal.any([input.signal, init.signal]) : input.signal }),
+      (inputTokens, outputTokens) => {
+        receipt.inputTokens = tokenCount(inputTokens);
+        receipt.outputTokens = tokenCount(outputTokens);
+      });
+    return answers ? { answers, receipt } : { errorCode: input.signal.aborted ? "timeout" : "provider_failed", receipt };
+  }
   const native = input.provider === "openai"
     ? createOpenAI({ apiKey: input.apiKey, fetch: options.fetch }).decisionModel(input.model)
     : createOpenRouter({ apiKey: input.apiKey, fetch: options.fetch, headers: OPENROUTER_ATTRIBUTION_HEADERS }).evaluationModel(input.model);

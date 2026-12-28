@@ -408,7 +408,8 @@ describe("PaperclipRunnerToolAuthority", () => {
       issueId,
       runId,
     });
-    expect(authority.definitions()).toHaveLength(70);
+    expect(authority.definitions()).toHaveLength(71);
+    expect(authority.definitions().map(tool => tool.name)).toContain("find_resources");
     expect(authority.definitions().map(tool => tool.name)).not.toContain("run_paperclip_script");
     await expect(
       authority.execute({
@@ -429,7 +430,7 @@ describe("PaperclipRunnerToolAuthority", () => {
       runId,
       codeModeEnabled: true,
     });
-    expect(codeModeOn.definitions()).toHaveLength(71);
+    expect(codeModeOn.definitions()).toHaveLength(72);
     expect(codeModeOn.definitions().map(tool => tool.name)).toContain("run_paperclip_script");
     expect(authority.definitions().map(tool => tool.name)).toEqual(expect.arrayContaining([
       "get_workspace", "list_workspaces", "select_workspace", "prepare_repository",
@@ -3954,6 +3955,11 @@ describe("PaperclipRunnerToolAuthority", () => {
         get(target, prop, receiver) {
           if (prop === "select") {
             return (...args: unknown[]) => {
+              // Policy reads precede the initial bound-context read.
+              const selection = args[0] as { description?: unknown } | undefined;
+              if (selection?.description === issues.description) {
+                return (target.select as (...a: unknown[]) => unknown)(...args);
+              }
               recoverySelectCount += 1;
               const query = (target.select as (...a: unknown[]) => unknown)(...args);
               return recoverySelectCount === 2 ? wrapSelectChain(query) : query;

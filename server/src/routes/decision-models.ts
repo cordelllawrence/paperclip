@@ -1,6 +1,8 @@
+import { runSystemOne } from "../vendor/paperclip-runner/index.js";
+import { localDecisionProvider, localSettings } from "../services/local-decision-settings.js";
 import { Router } from "express";
 import type { Db } from "@paperclipai/db";
-import { DECISION_TEST_REQUEST, updateDecisionModelSchema } from "@paperclipai/shared";
+import { DECISION_TEST_REQUEST, type DecisionAnswer, localDecisionModesSchema, updateDecisionModelSchema } from "@paperclipai/shared";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
 import { canManageAiConnections } from "./ai-connections.js";
 import { forbidden } from "../errors.js";
@@ -24,7 +26,24 @@ export function decisionModelRoutes(db: Db) {
     ]);
     if (choicesResult.status === "rejected") throw choicesResult.reason;
     if (settingsResult.status === "rejected") throw settingsResult.reason;
-    res.json({ canManage, settings: settingsResult.value, choices: choicesResult.value });
+    const { localChatMode = "disabled", localAdviceMode = "disabled" } = settingsResult.value;
+    const local = await localSettings(companyId, { localChatMode, localAdviceMode });
+    res.json({ canManage, settings: settingsResult.value, choices: choicesResult.value, local });
+  });
+  router.put("/companies/:companyId/decision-model/local", validate(localDecisionModesSchema), async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId); assertBoard(req);
+    if (!(await canManageAiConnections(db, req, companyId))) throw forbidden("Manage connections permission is required");
+    const modes = await service.configureLocal(companyId, getActorInfo(req).actorId, req.body);
+    res.json(await localSettings(companyId, modes));
+  });
+  router.post("/companies/:companyId/decision-model/local/test", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId); assertBoard(req);
+    if (!(await canManageAiConnections(db, req, companyId))) throw forbidden("Manage connections permission is required");
+    const provider = localDecisionProvider();
+    const answers: Record<string, DecisionAnswer> | null = provider ? await runSystemOne(provider, DECISION_TEST_REQUEST) : null;
+    res.json({ ok: !!answers });
   });
   router.put("/companies/:companyId/decision-model", validate(updateDecisionModelSchema), async (req, res) => {
     const companyId = req.params.companyId as string;

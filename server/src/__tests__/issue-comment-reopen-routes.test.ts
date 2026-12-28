@@ -973,6 +973,33 @@ describe("issue comment reopen routes", () => {
     );
   });
 
+  it.each(["POST", "PATCH"])("keeps a cancelled issue closed on a plain %s comment", async method => {
+    const issue = makeIssue("cancelled");
+    mockIssueService.getById.mockResolvedValue(issue);
+    mockIssueService.update.mockImplementation(async (_id: string, patch: Record<string, unknown>) =>
+      makeIssueUpdateReceipt(issue, patch));
+    const client = request(await installActor(createApp()));
+    const url = "/api/issues/11111111-1111-4111-8111-111111111111";
+    const res = method === "POST"
+      ? await client.post(url + "/comments").send({ body: "For the record" })
+      : await client.patch(url).send({ comment: "For the record" });
+    expect(res.status).toBe(method === "POST" ? 201 : 200);
+    expect(mockIssueService.update.mock.calls.some(call => call[1]?.status === "todo")).toBe(false);
+    expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
+  });
+
+  it("honors explicit board reopening of a cancelled task", async () => {
+    const issue = makeIssue("cancelled");
+    mockIssueService.getById.mockResolvedValue(issue);
+    mockIssueService.update.mockImplementation(async (_id: string, patch: Record<string, unknown>) =>
+      makeIssueUpdateReceipt(issue, patch));
+    const res = await request(await installActor(createApp()))
+      .post("/api/issues/11111111-1111-4111-8111-111111111111/comments")
+      .send({ body: "Please continue", reopen: true });
+    expect(res.status).toBe(201);
+    expect(mockIssueService.update).toHaveBeenCalledWith(issue.id, { status: "todo" });
+  });
+
   it("implicitly reopens closed issues via POST comments when an agent is assigned", async () => {
     const issue = makeIssue("done");
     mockIssueService.getById.mockResolvedValue(issue);

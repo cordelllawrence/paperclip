@@ -366,3 +366,15 @@ describe("OpenCode runnerd proxy event boundary", () => {
     });
   });
 });
+
+it("forwards only opaque document targets on document writes", () => {
+  const send = (name: string, target: string) => openCodeProxyToolNotification({
+    eventType: "tool.execution.completed", threadId: "session", turnId: "turn",
+    payload: { schema: "paperclip.tool.execution.v1", executionId: "edit", transport: "builtin", name, target },
+  })!.params.item;
+  const target = "document:" + "a".repeat(64);
+  expect(send("paperclip_write_document", target)).toMatchObject({ target });
+  expect(send("paperclip_write_task_document", target)).toMatchObject({ target });
+  expect(send("paperclip_write_document", "private")).not.toHaveProperty("target");
+  expect(send("read", target)).not.toHaveProperty("target");
+});

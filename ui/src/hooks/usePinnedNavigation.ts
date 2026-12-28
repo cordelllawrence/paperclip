@@ -9,7 +9,7 @@ import { useAccountBoundMutation } from "./useAccountBoundMutation";
 export { projectPinKey } from "@/lib/navigation-pin-keys";
 
 /** Shown until the person first saves pins in a company. */
-export const DEFAULT_PINNED_NAVIGATION: readonly string[] = ["/apps"];
+export const DEFAULT_PINNED_NAVIGATION: readonly string[] = ["/dashboard", "/projects", "/agents/all", "/artifacts", "/apps"];
 const NO_PINS: readonly string[] = [];
 const SAVE_FAILED = "Couldn’t save pinned items. Try again.";
 const LOAD_FAILED = "Couldn’t load pinned items.";
@@ -157,6 +157,12 @@ export function usePinnedNavigation(companyId: string | null | undefined, userId
     save(list.includes(to) ? list.filter(entry => entry !== to) : [...list, to]);
   }, [current, enabled, save]);
 
+  const pinPages = useCallback((pages: string[]) => {
+    if (!enabled) return;
+    const list = current();
+    if (list) save([...new Set([...list, ...pages])]);
+  }, [current, enabled, save]);
+
   const reorder = useCallback((visibleOrder: string[]) => {
     if (!enabled) return;
     const list = current();
@@ -182,6 +188,7 @@ export function usePinnedNavigation(companyId: string | null | undefined, userId
     pins: pins as string[],
     keys,
     toggle,
+    pinPages,
     reorder,
     canPin,
     error: saveError ?? readError,

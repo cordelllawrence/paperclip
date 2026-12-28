@@ -39,6 +39,23 @@ describe("native review participant", () => {
     expect(readNativeReviewAssignmentContext({ ...ids, nativeReviewDecisionId: "bad" })).toBeNull();
   });
 
+  it("keeps consultation authority separate from completion review", () => {
+    const base = facts();
+    const question = { ...base.interaction, kind: "ask_user_questions", createdByAgentId: base.sourceRun.agentId,
+      continuationPolicy: "wake_assignee", payload: { version: 1 } };
+    const valid = { ...base, nativeConsultation: true as const, interaction: question };
+    expect(validateNativeReviewAssignmentFacts(valid)).toBe(true);
+    expect(validateNativeReviewAssignmentFacts({ ...valid, issueStatus: "blocked" })).toBe(true);
+    expect(validateNativeReviewAssignmentFacts({ ...valid, nativeConsultation: undefined })).toBe(false);
+    expect(validateNativeReviewAssignmentFacts({ ...base, nativeConsultation: true })).toBe(false);
+    for (const change of [
+      { effectiveResolverPolicy: "human_only" as const }, { createdByAgentId: "stranger" }, { addresseeAgentId: "other" },
+      { sourceRunId: "wrong" }, { continuationPolicy: "none" }, { status: "expired" }, { status: "answered" },
+    ]) expect(validateNativeReviewAssignmentFacts({ ...valid, interaction: { ...question, ...change } })).toBe(false);
+    expect(validateNativeReviewAssignmentFacts({ ...valid, issueStatusVersion: 4 })).toBe(false);
+    expect(validateNativeReviewAssignmentFacts({ ...valid, issueAssigneeAgentId: "other" })).toBe(false);
+  });
+
   it("accepts an authoritative pending review", () => {
     expect(validateNativeReviewAssignmentFacts(facts())).toBe(true);
   });

@@ -1265,6 +1265,54 @@ describe("executeNativeSession recovery", () => {
     expect(startTurn).not.toHaveBeenCalled();
   });
 
+  it("grants one bounded extension for a recently committed document read", async () => {
+    vi.useFakeTimers();
+    const capabilities = { resume: true, typedEvents: true, steering: false, interruption: true, structuredResult: true };
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const session: NativeSession = {
+      identity: () => identity,
+      async capabilities() { return capabilities; },
+      async *events() {
+        await new Promise(resolve => setTimeout(resolve, 900));
+        yield runnerEvent(1, "tool.execution.completed", {
+          name: "paperclip_read_task_document", status: "completed", output: '{"data":{"latestRevisionId":"rev"}}',
+        });
+        await waiting;
+      },
+      async startTurn() { return { turnId: "turn-recovery" }; },
+      async result() { return { result, terminal, turnId: "turn-recovery" }; },
+      async snapshot() {
+        return { backendKind: "mock", sessionId: "driver-recovery", identity,
+          providerSessionId: "provider-recovery", cursor: null, activeTurnId: null,
+          pendingRuntimeRequests: [], lineage: [] };
+      },
+      cancel() { release(); return { cleanup: Promise.resolve() }; }, async close() { release(); },
+    };
+    try {
+      const execution = executeNativeSession({
+        input, turnTimeoutMs: 1000, turnProgressGraceMs: 500,
+        backend: {
+          async descriptor() { return { kind: "mock", name: "progress", version: "1", capabilities }; },
+          async openSession() { return session; },
+        },
+        controlPlane: {
+          async openRun() {}, async checkpointSession() {}, async completeRun() {},
+          async appendEvent(e) { return { cursor: e.sourceSeq, highestContiguousSourceSeq: e.sourceSeq, disposition: "committed" }; },
+          async replayEvents() { return { events: [], highestContiguousSourceSeq: 0 }; },
+        },
+        runnerInstanceId: "runner-recovery", controlPlaneInstanceId: "control-recovery",
+      });
+      const failed = vi.fn();
+      const observed = execution.catch(failed);
+      await vi.advanceTimersByTimeAsync(1249);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await observed;
+      expect(failed.mock.calls[0]?.[0].message).toContain("timed out after 1250ms");
+    } finally { release(); vi.useRealTimers(); }
+  });
+
   it.each([undefined, 0, 7 * 24 * 60 * 60 * 1000, 30 * 24 * 60 * 60 * 1000])(
     "honors long-lived turn duration independently of operation bounds (%s)",
     async (turnTimeoutMs) => {

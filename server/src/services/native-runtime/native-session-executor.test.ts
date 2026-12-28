@@ -120,7 +120,7 @@ import { AGENT_FILES_CONTRACT } from "../agent-file-store.js";
 import { captureDirectorySnapshot, directorySnapshotSha256, serializeDirectorySnapshot } from "@paperclipai/adapter-utils/workspace-restore-merge";
 import { agentInstructionWorkingCopies } from "@paperclipai/db";
 import * as noLaunchProofModule from "./native-maintenance-no-launch.js";
-import { requiresExecutionReconciliation } from "@paperclipai/shared";
+import { createIssueThreadInteractionSchema, requiresExecutionReconciliation } from "@paperclipai/shared";
 import { LocalRuntimeApiListenerClosedError } from "../../runtime-api.js";
 import {
   NativeFinalizationMissingError,
@@ -7292,8 +7292,8 @@ describe("runtime question fallback", () => {
   it.each(["provider_process_lost", "durable_handoff"])(
     "materializes one idempotent durable interaction after %s",
     (reason) => {
-      const fallback = runtimeQuestionFallbackFromEvent({
-        eventType: "runtime_request.expired",
+      const event = {
+        eventType: "runtime_request.expired" as const,
         runId: "00000000-0000-4000-8000-000000000001",
         payload: {
           requestId: "elicitation-1",
@@ -7313,7 +7313,29 @@ describe("runtime question fallback", () => {
             input: questionSet,
           },
         },
+      };
+      const custom = {
+        ...questionSet.questions[0],
+        required: false,
+        customAnswer: { enabled: true },
+      };
+      const alternate = runtimeQuestionFallbackFromEvent({
+        ...event,
+        payload: {
+          ...event.payload,
+          request: {
+            ...event.payload.request,
+            input: { ...questionSet, questions: [custom] },
+          },
+        },
       });
+      expect(() => createIssueThreadInteractionSchema.parse(alternate)).not.toThrow();
+      expect(alternate?.payload.questions[0]).toMatchObject({
+        required: false,
+        allowOther: true,
+        options: [...custom.options!, { freeText: true }],
+      });
+      const fallback = runtimeQuestionFallbackFromEvent(event);
       expect(fallback).toMatchObject({
         kind: "ask_user_questions",
         idempotencyKey:
@@ -11093,7 +11115,16 @@ describe("native startup restart detachment", () => {
     expect(state.execute).not.toHaveBeenCalled();
   });
 
-  it("detaches a remote sandbox run for restart when the local runtime API listener closes during shutdown", async () => {
+  it("detaches a remote sandbox run for restart when the local runtime API listener closes during shutdown", async ({ onTestFinished }) => {
+    // Start without another fixture's durable identity for the shared session.
+    const root = await mkdtemp(join(tmpdir(), "native-remote-listener-"));
+    const previous = process.env.PAPERCLIP_RUNNER_STATE_DIR;
+    onTestFinished(async () => {
+      if (previous === undefined) delete process.env.PAPERCLIP_RUNNER_STATE_DIR;
+      else process.env.PAPERCLIP_RUNNER_STATE_DIR = previous;
+      await rm(root, { recursive: true, force: true });
+    });
+    process.env.PAPERCLIP_RUNNER_STATE_DIR = root;
     const restarting = structuredClone(execution);
     restarting.binding.runId = "restart-remote-listener-closed";
     state.localRuntimeApiUrl.mockImplementationOnce(() => {

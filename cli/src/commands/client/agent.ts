@@ -354,6 +354,30 @@ export function registerAgentCommands(program: Command): void {
 
   addCommonClientOptions(
     agent
+      .command("model-profile")
+      .description("Inspect, set or clear the OpenCode Runner model profile without replacing agent environment settings")
+      .argument("<agentId>", "Agent ID")
+      .addOption(new Option("--set <json>", "Replace the whole profile with this JSON object").conflicts("clear"))
+      .option("--clear", "Remove this override")
+      .action(async (agentId: string, opts: BaseClientOptions & { set?: string; clear?: boolean }) => {
+        try {
+          const ctx = resolveCommandContext(opts);
+          const path = apiPath`/api/agents/${agentId}`;
+          const row = opts.set === undefined && !opts.clear
+            ? await ctx.api.get<Agent>(path)
+            : await ctx.api.patch<Agent>(path, updateAgentSchema.parse({
+                adapterConfig: { openCodeModelProfile: opts.clear ? null : parseJsonObject(opts.set!) },
+              }));
+          if (!row) throw new Error("No agent returned by the server");
+          printOutput({ agentId: row.id, profile: row.adapterConfig?.openCodeModelProfile ?? null }, { json: ctx.json });
+        } catch (err) {
+          handleCommandError(err);
+        }
+      }),
+  );
+
+  addCommonClientOptions(
+    agent
       .command("create")
       .description("Create an agent from a JSON payload")
       .option("-C, --company-id <id>", "Company ID")

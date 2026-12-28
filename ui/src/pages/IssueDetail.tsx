@@ -1,3 +1,4 @@
+import { describeLegacyGapNotice } from "@/lib/gap-watch-notice";
 import { UndoMessageProvider } from "@/components/task-chat/UndoMessage";
 import { isRunUndone, undoableMessageId } from "@/lib/undo-message";
 import { bindTaskViewport } from "@/hooks/task-viewport";
@@ -4107,7 +4108,7 @@ export function TaskDetailSurface({ conversation, tasksTab, embeddedPanel }: {
     );
   }, [issueId, linkedComment.data, recentComments.data, queryClient]);
   const comments = useMemo(
-    () => mergeWindowComments(linkedComment.data ? [linkedComment.data] : [], windowComments),
+    () => mergeWindowComments(linkedComment.data ? [linkedComment.data] : [], windowComments).map(describeLegacyGapNotice),
     [linkedComment.data, windowComments],
   );
 

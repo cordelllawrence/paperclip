@@ -302,6 +302,54 @@ describe("AgentConfigForm harness switching and runner effort handling", () => {
     expect(payload.adapterConfig.provider).toBeUndefined();
   });
 
+  it("marks stored OpenCode Runner effort inactive and removes it only on explicit save", async () => {
+    mockAdaptersApi.list.mockResolvedValue([
+      { type: "opencode_local", supportedRunners: ["paperclip"], defaultRunner: "paperclip" },
+    ]);
+    mockAgentsApi.adapterModels.mockResolvedValue([]);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const agent = makeAgent({
+      id: "agent-opencode",
+      adapterType: "paperclip_runner",
+      adapterConfig: {
+        model: "custom/model", provider: "opencode", opencodePermissionMode: "deny",
+        effort: "low", variant: "high", reasoningEffort: "medium", modelReasoningEffort: "high",
+      },
+    });
+    const onSave = vi.fn();
+    let save: (() => Promise<boolean> | boolean | void) | null = null;
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <TooltipProvider>
+            <ToastProvider>
+              <AgentConfigForm mode="edit" agent={agent} onSave={onSave}
+                onSaveActionChange={(action) => { save = action; }} />
+            </ToastProvider>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushReact();
+    expect(container.querySelector('[aria-label="Thinking effort"]')).toBeNull();
+    expect(container.textContent).toContain("effort = low");
+    const clear = [...container.querySelectorAll("button")].find(el => el.textContent === "Clear inactive settings");
+    expect(clear).toBeDefined();
+    await act(async () => { clear!.click(); });
+    await flushReact();
+    expect(container.textContent).not.toContain("effort = low");
+    expect(onSave).not.toHaveBeenCalled();
+    await act(async () => { await save!(); });
+    expect(onSave).toHaveBeenCalledWith({
+      replaceAdapterConfig: true,
+      adapterConfig: { model: "custom/model", provider: "opencode", opencodePermissionMode: "deny" },
+    });
+  });
+
   it("keeps Thinking effort visible for a legacy OpenCode agent with a saved variant so it can be cleared when moving to Paperclip Runner", async () => {
     mockAdaptersApi.list.mockResolvedValue([
       { type: "opencode_local", supportedRunners: ["paperclip"], defaultRunner: "paperclip" },

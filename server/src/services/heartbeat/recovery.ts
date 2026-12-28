@@ -2363,7 +2363,7 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
     const claimableNativeRunIds = new Set<string>();
     const remoteRetryRunIds: string[] = [];
     for (const { run, nextAttemptAt } of retryableNativeProcesses) {
-      if (isNativeRunnerOwnershipHeld(run)) continue;
+      if (isNativeRunnerOwnershipHeld(run) || activeRunExecutions.has(run.id) || runningProcesses.has(run.id)) continue;
       if (!run.processPid && !run.processGroupId) {
         claimableNativeRunIds.add(run.id);
         continue;

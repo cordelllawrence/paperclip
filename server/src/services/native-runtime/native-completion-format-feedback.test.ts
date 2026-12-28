@@ -19,16 +19,17 @@ function database(options: { interaction?: boolean; approval?: boolean; review?:
   // Pure query double: no client, PostgreSQL process, or network is created.
   const run = { id: "run", companyId: "company", agentId: "agent", nativeIssueId: "issue", runtimeMode: "native", status: "running", contextSnapshot: {} };
   const issue = { id: "issue", companyId: "company", status: "in_progress", assigneeAgentId: "agent", executionRunId: "run", ...(options.review ? { executionState: { status: "pending" } } : {}) };
-  return { select: (fields?: { run?: unknown }) => ({ from: (table: unknown) => {
+  const select = (fields?: { run?: unknown; childId?: unknown }) => ({ from: (table: unknown) => {
     const rows = table === heartbeatRuns ? fields?.run
       ? [{ run, issueAssigneeAgentId: issue.assigneeAgentId, issueExecutionRunId: issue.executionRunId }]
       : [run]
-      : table === issues ? [issue]
+      : table === issues ? (fields?.childId ? [] : [issue])
       : table === issueThreadInteractions && options.interaction ? [{ id: "request", kind: "request_confirmation", title: "Decision" }]
       : table === issueApprovals && options.approval ? [{ id: "approval" }] : [];
-    const query = { where: () => query, limit: () => query, orderBy: () => query, innerJoin: () => query, then: (resolve: (value: unknown[]) => unknown) => Promise.resolve(rows).then(resolve) };
+    const query = { where: () => query, limit: () => query, orderBy: () => query, innerJoin: () => query, leftJoin: () => query, then: (resolve: (value: unknown[]) => unknown) => Promise.resolve(rows).then(resolve) };
     return query;
-  } }) } as unknown as Db;
+  } });
+  return { select, selectDistinctOn: select } as unknown as Db;
 }
 beforeEach(() => { state.blockers = 0; });
 describe("native completion feedback format precedence", () => {
@@ -39,8 +40,19 @@ describe("native completion feedback format precedence", () => {
     expect(feedback).toContain("Do not claim an approval is needed unless one was requested.");
     expect(feedback).not.toContain(result.summary);
   });
-  it.each(["interaction", "approval", "review", "dependency"] as const)("preserves %s governance feedback instead of granting format precedence", async mode => {
-    state.blockers = mode === "dependency" ? 1 : 0;
+  it("rejects done with unresolved dependencies", async () => {
+    state.blockers = 1;
+    await expect(nativeCompletionFeedback(database(), "run", result)).rejects.toThrow(/unresolved dependencies/);
+  });
+  it("can give a concise stop instruction on ordinary success", async () => {
+    vi.stubEnv("PAPERCLIP_CONCISE_COMPLETION", "1");
+    try {
+      expect(await nativeCompletionFeedback(database(), "run", result)).toContain("Stop calling tools");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it.each(["interaction", "approval", "review"] as const)("preserves %s governance feedback instead of granting format precedence", async mode => {
     const feedback = await nativeCompletionFeedback(database({ interaction: mode === "interaction", approval: mode === "approval", review: mode === "review" }), "run", result);
     expect(feedback).not.toContain("final-response format");
     expect(feedback).toMatch(/still waiting|still pending|unresolved dependencies/);

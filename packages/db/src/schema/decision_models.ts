@@ -4,6 +4,8 @@ import { companies } from "./companies.js";
 import { costEvents } from "./cost_events.js";
 
 export const companyDecisionModels = pgTable("company_decision_models", {
+  localChatMode: text("local_chat_mode").$type<"disabled" | "shadow" | "enforced">().notNull().default("disabled"),
+  localAdviceMode: text("local_advice_mode").$type<"disabled" | "shadow" | "enforced">().notNull().default("disabled"),
   companyId: uuid("company_id").primaryKey().references(() => companies.id, { onDelete: "cascade" }),
   // Retain company preferences when a connection/grant is deleted. Resolution
   // fails closed for stale IDs; choosing a replacement preserves sponsorship.

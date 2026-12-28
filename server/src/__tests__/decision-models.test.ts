@@ -1,3 +1,4 @@
+import { localChatPolicy } from "../services/local-decision-settings.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
@@ -589,12 +590,44 @@ describe("company decision service", () => {
     app.use((req, _res, next) => { req.actor = actor as typeof req.actor; next(); });
     app.use("/api", decisionModelRoutes(db)); app.use(errorHandler);
     const url = `/api/companies/${f.companyId}/decision-model`;
+    const localUrl = url + "/local";
+    const modes = { localChatMode: "shadow", localAdviceMode: "disabled" };
+    const chatUrl = "http://decision.example/v1/systemone";
+    const cloudBefore = await f.service.settings(f.companyId);
+    expect((await request(app).get(url)).body.local.localChatMode).toBe("disabled");
+    expect((await request(app).put(localUrl).send({ ...modes, endpoint: "http://forbidden.example" })).status).toBe(400);
+    const sender = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ answers: {
+      billing: { type: "noul", noul: 0.92 }, team: { type: "choice", choice: "billing" }, severity: { type: "score", score: 0.5 },
+    } }));
+    const prevUrl = process.env.PAPERCLIP_DECISION_URL, prevModel = process.env.PAPERCLIP_DECISION_MODEL;
+    try {
+      process.env.PAPERCLIP_DECISION_URL = chatUrl;
+      process.env.PAPERCLIP_DECISION_MODEL = "test-local";
+      expect((await request(app).put(localUrl).send(modes)).body).toMatchObject({ ...modes, chatConfigured: true });
+      expect(await f.service.settings(f.companyId)).toMatchObject({ enabled: cloudBefore.enabled, grantId: cloudBefore.grantId });
+      expect(JSON.parse(await localChatPolicy(db, f.companyId))).toMatchObject({ mode: "shadow", url: chatUrl });
+      expect(await localChatPolicy(db, other.companyId)).toBe("");
+      expect((await request(app).post(localUrl + "/test").send({ state: "untrusted" })).body).toEqual({ ok: true });
+      expect(sender).toHaveBeenCalledTimes(1);
+      expect(sender.mock.calls[0]?.[0]).toBe(chatUrl);
+      const body = JSON.parse(String(sender.mock.calls[0]?.[1]?.body));
+      expect(body.state).toBe(DECISION_TEST_REQUEST.state);
+      expect(body.questions.billing.type).toBe("noul");
+    } finally {
+      sender.mockRestore();
+      if (prevUrl === undefined) delete process.env.PAPERCLIP_DECISION_URL;
+      else process.env.PAPERCLIP_DECISION_URL = prevUrl;
+      if (prevModel === undefined) delete process.env.PAPERCLIP_DECISION_MODEL;
+      else process.env.PAPERCLIP_DECISION_MODEL = prevModel;
+    }
     expect((await request(app).get(url)).body.canManage).toBe(true);
     expect((await request(app).get(`/api/companies/${other.companyId}/decision-model`)).status).toBe(403);
     await db.update(companyMemberships).set({ membershipRole: "viewer" }).where(and(eq(companyMemberships.companyId, f.companyId), eq(companyMemberships.principalId, "alice")));
     actor = { type: "board", userId: "alice", source: "session", companyIds: [f.companyId], memberships: [{ companyId: f.companyId, status: "active", membershipRole: "viewer" }] };
     expect((await request(app).get(url)).body).toEqual({ canManage: false, settings: null, choices: [] });
     expect((await request(app).put(url).send(f.config)).status).toBe(403);
+    expect((await request(app).put(localUrl).send(modes)).status).toBe(403);
+    expect((await request(app).post(localUrl + "/test").send({})).status).toBe(403);
     expect((await request(app).post(`${url}/test`).send({ actor: { type: "system" } })).status).toBe(403);
     await db.update(companyMemberships).set({ membershipRole: "owner" }).where(and(eq(companyMemberships.companyId, f.companyId), eq(companyMemberships.principalId, "alice")));
     actor = f.context.actor;
@@ -615,5 +648,62 @@ describe("company decision service", () => {
     const history = await f.service.history(f.companyId, actor);
     expect(history[0]).toMatchObject({ issueId: null, issueIdentifier: null, runId: null });
     expect(JSON.stringify(history)).not.toContain("SECRET");
+  });
+  it("admits only the operator-approved local model and records its grant and zero API charge", async () => {
+    const f = await fixture();
+    const service = decisionModelService(db);
+    const baseUrl = "http://127.0.0.1:11434/v1";
+    const binding = await f.connections.save(f.companyId, "alice", {
+      provider: "openai", method: "api_key", ownership: "shared", name: "Local decisions",
+      routing: { kind: "local", protocol: "chat", auth: "none", baseUrl, models: [{ id: "classifier" }] },
+      agentIds: [], allAgents: true,
+    }, "");
+    const selected = { ...binding, enabled: true, allowBackground: false };
+    const previous = { ...process.env };
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ usage: { input_tokens: 96, output_tokens: 0 }, answers: {
+      billing: { type: "noul", noul: 0.9 }, team: { type: "choice", choice: "billing" }, severity: { type: "score", score: 0.1 },
+    } }));
+    try {
+      process.env.PAPERCLIP_DECISION_URL = baseUrl + "/systemone";
+      process.env.PAPERCLIP_DECISION_MODEL = "other";
+      await expect(service.configure(f.companyId, "alice", selected)).rejects.toThrow();
+      process.env.PAPERCLIP_DECISION_MODEL = "classifier";
+      expect(await service.choices(f.companyId, "alice")).toContainEqual(expect.objectContaining({
+        id: binding.connectionId, decisionModel: "classifier", status: "connected",
+      }));
+      expect(await service.configure(f.companyId, "alice", selected)).toMatchObject({ provider: "ollama", model: "classifier" });
+      expect(await service.decide(f.context, DECISION_TEST_REQUEST)).toMatchObject({ status: "succeeded",
+        answers: { billing: { probability: 0.9 } }, usage: { costCents: "0.0000000" } });
+      expect(send.mock.calls[0]?.[0]).toBe(baseUrl + "/systemone");
+      expect(new Headers(send.mock.calls[0]?.[1]?.headers).has("authorization")).toBe(false);
+      const [event] = await db.select().from(costEvents).where(eq(costEvents.companyId, f.companyId));
+      expect(event).toMatchObject({ provider: "ollama", billingType: "fixed", costCents: 0 });
+      const [record] = await db.select().from(decisionInvocations).where(eq(decisionInvocations.companyId, f.companyId));
+      expect(record).toMatchObject({ status: "succeeded", grantId: binding.grantId, costEventId: event.id });
+      if (f.context.actor.type !== "board") throw new Error("Expected board actor");
+      expect((await service.history(f.companyId, f.context.actor))[0]).toMatchObject({
+        provider: "ollama", model: "classifier", status: "succeeded", inputTokens: 96, outputTokens: 0,
+      });
+      const background: DecisionContext = { companyId: f.companyId, actor: { type: "system" }, feature: backgroundFeature };
+      expect(await service.availability(background)).toEqual({ available: false, reason: "background_disabled" });
+      await service.configure(f.companyId, "alice", { ...selected, allowBackground: true });
+      send.mockResolvedValueOnce(Response.json({ answers: {} }));
+      expect(await service.decide(background, DECISION_TEST_REQUEST)).toMatchObject({ status: "failed", errorCode: "provider_failed" });
+      await db.insert(connectionGrantMembers).values({ companyId: f.companyId, grantId: binding.grantId, subjectType: "user", subjectId: "bob" });
+      expect(await service.decide(f.context, DECISION_TEST_REQUEST)).toMatchObject({ status: "unavailable", reason: "access_denied" });
+      await db.delete(connectionGrantMembers).where(eq(connectionGrantMembers.grantId, binding.grantId));
+      process.env.PAPERCLIP_DECISION_URL = "http://127.0.0.1:9999/v1/systemone";
+      expect(await service.decide(f.context, DECISION_TEST_REQUEST)).toMatchObject({ status: "unavailable" });
+      process.env.PAPERCLIP_DECISION_URL = baseUrl + "/systemone";
+      await db.update(connectionGrants).set({ status: "revoked" }).where(eq(connectionGrants.id, binding.grantId));
+      expect(await service.decide(f.context, DECISION_TEST_REQUEST)).toMatchObject({ status: "unavailable" });
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      send.mockRestore();
+      for (const key of ["PAPERCLIP_DECISION_URL", "PAPERCLIP_DECISION_MODEL"]) {
+        if (previous[key] === undefined) delete process.env[key];
+        else process.env[key] = previous[key];
+      }
+    }
   });
 });

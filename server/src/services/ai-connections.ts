@@ -1,3 +1,4 @@
+import { decisionTarget } from "./local-decision-settings.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import { notifyLoginSessionChanged } from "./login-cleanup-notifications.js";
 import type { ConnectionManagementContext } from "./connection-management.js";
@@ -548,8 +549,8 @@ export function aiConnectionService(db: Db) {
         eq(connectionGrants.id, input.grantId), eq(toolConnections.connectionPurpose, "ai"))).limit(1);
     if (!row || (row.grant.kind !== "organization" && row.grant.kind !== "team")) throw unprocessable("Shared AI connection unavailable", { code: "connection_unavailable" });
     const metadata = aiConnectionMetadataSchema.safeParse(row.connection.config.ai);
-    const provider = metadata.success ? decisionProviderForConnection(metadata.data) : null;
-    if (!provider) throw unprocessable("Connection does not support decisions", { code: "incompatible_connection" });
+    const target = metadata.success ? decisionTarget(metadata.data) : null;
+    if (!target || (target.local && row.grant.credentialSecretRefs.length)) throw unprocessable("Connection does not support decisions", { code: "incompatible_connection" });
     await assertCompanyAiBillingPolicyAllowsConnection(db, input.companyId, {
       method: metadata.data!.method,
       provider: metadata.data!.provider,
@@ -588,7 +589,7 @@ export function aiConnectionService(db: Db) {
       )).limit(1);
       if (!install) throw forbidden("Connection is not permitted for this agent");
     }
-    return { ...row, provider };
+    return { ...row, ...target };
   }
   /**
    * A native run's image tool reuses the exact AI connection the run was

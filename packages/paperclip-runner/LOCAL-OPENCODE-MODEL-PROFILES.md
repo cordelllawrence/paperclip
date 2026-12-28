@@ -1,0 +1,95 @@
+# OpenCode Runner model profiles
+
+Use a local OpenCode Runner with a configured OpenAI-compatible gateway.
+A profile describes one existing endpoint and logical model for one agent.
+It does not create a connection, authorize a model, tune the inference server
+or change the endpoint. Confirm actual provider capacity first.
+
+The CLI below uses the installed paperclipai command (pc in the operator image).
+Use a signed-in board context with permission to edit the selected agent.
+
+```sh
+pc agent model-profile "$AGENT_ID" --json
+pc agent model-profile "$AGENT_ID" --set '{"baseUrl":"http://inference.example:8080/v1","model":"team/model","limit":{"context":32768,"input":24000,"output":4096},"compactGreetings":true}' --json
+pc agent model-profile "$AGENT_ID" --json
+pc agent model-profile "$AGENT_ID" --clear --json
+```
+
+Set replaces the entire profile. Clear writes null. Both patch only
+adapterConfig.openCodeModelProfile and leave the environment map untouched.
+The equivalent field can be supplied in an agent create or update payload.
+Inspect the saved value and start a new session after editing. A saved
+profile alone does not establish that the current route matched it.
+
+- Use the exact base URL without credentials, query or fragment and the
+  model ID after the first slash. For office/team/model use team/model.
+- The optional limit contains total context and maximum output tokens.
+  An optional input allowance plus output must fit inside context.
+  OpenCode sees the same context used for Runner context accounting.
+  Lower caller output limits are preserved.
+- The optional alias changes only the outbound model for a local registry
+  connection. Managed connections ignore profiles containing aliases.
+- Set compactToolOutput to true to limit each tool result to 4096 bytes and 100 lines and enable automatic compaction. Omit it or set it to false to inherit OpenCode defaults. Include all existing profile fields when updating.
+- Optional booleans compactGreetings, compactHistory and compactDocumentTasks
+  control the narrow conversational fast path, earlier chat compaction and
+  reduced tools for explicit document-only tasks. They default to false.
+- Missing or incompatible profiles leave ordinary behavior intact. This
+  includes endpoint or model mismatches and profiles exceeding supplied
+  connection ceilings. Remote execution is outside this initial scope.
+
+## Upgrade
+
+Old installations relying on implicit provider-specific limits or aliases
+need explicit profiles before rollout. Record the existing effective limits,
+verify the target alias exists, save the profiles and verify generated OpenCode
+settings and actual requests on a new session. Avoid recording private content.
+
+## Task restrictions and exploration
+
+These local OpenCode controls are independent of the model profile.
+A task or ancestor containing “Paperclip tools only”, “internal draft only”
+or “no external actions” requests the restricted task catalog. Check a new
+session. The bridge filters discovery and invocation, including private
+operations. OpenCode receives a default deny permission map. Paperclip's
+controller still decides which operations to offer and authorize.
+This is a workflow aid. For isolation, configure workspace and network
+access at the host and enforce permissions on the server.
+
+The runner reads PAPERCLIP_TASK_TOOLS_ONLY, PAPERCLIP_NO_SHELL and
+PAPERCLIP_NO_SUBAGENTS from its supplied environment. Set a flag to 1 to
+enable it. The latter two deny individual OpenCode built-ins. Remove the
+setting and start a fresh session to revert. Brief restrictions still apply.
+
+Set PAPERCLIP_LIMIT_EXPLORATION=1 on the server to opt into the local
+OpenCode exploration cap. Restart after changing the server environment.
+Each bridge permits four general exploratory calls and has a separate
+allowance for eight task and document reads. Cached retries consume neither.
+After repeated denials, a worker can still save a document, ask a question,
+finish or block. An authorized manager can still answer a consultation.
+Tool filters only narrow the supplied catalog. Remove the setting to
+restore unbounded exploration by this bridge.
+
+## Document reads and completion
+
+With compactToolOutput enabled, use nextBodyOffset as bodyOffset on the same document read.
+Offsets count Unicode code points. Restart from zero if the source changes. Large task results
+offer a summary and taskOffset pages of JSON. Concatenate jsonFragment values before parsing.
+Each page repeats authorization and consumes a read. Existing exploration and 1 MiB bridge
+limits still apply. Long successful writes omit the echoed body and retain the revision.
+Large lists omit bodies but metadata can still exceed the host limit.
+
+On all profiles, retry a failed edit on the same task and key after reading its latest revision.
+Use latestRevisionId as baseRevisionId. If an edit cannot be verified, report the blocker.
+Completion checks use saved revisions and the latest event per document within the run.
+Older events without a target share a single last-write check.
+
+If a plain-text answer follows an unresolved write, the OpenCode driver requests
+one correction within the current turn. An unresolved second answer fails the
+turn. Agents can still report a blocker or request review. Tool events carry an
+opaque document target through the proxy and runner so unrelated saves cannot
+hide a rejected edit on a different document.
+
+With compactHistory enabled, a manager resuming the same task after a
+stalled dependency omits earlier assistant reasoning from the provider
+request. The saved session, assistant replies, tool calls and receipts remain
+intact. Leave this option disabled for providers requiring prior reasoning.

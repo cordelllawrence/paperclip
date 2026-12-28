@@ -1,3 +1,4 @@
+import { organizationalRouting } from "../organizational-routing.js";
 import { hasGrokChatOfferMarkdown } from "../../lib/task-markdown-context.js";
 import { usesLiveApps } from "../native-runtime/app-tool-contract.js";
 import { assertPaperclipRunnerBinaryConfiguration } from "../native-runtime/native-codex-runner.js";
@@ -25,6 +26,7 @@ import { resolveHeartbeatNativeLifecyclePolicy, type NativeLifecyclePolicy } fro
 import { resolveWarmProviderSelection } from "../native-runtime/native-warm-capability.js";
 import {
   getNativeReviewAssignment,
+  nativeResponseIds,
   readNativeReviewAssignmentContext,
 } from "../native-runtime/native-review-participant.js";
 import { buildNativeReviewRequest } from "../native-runtime/native-review-prompt.js";
@@ -434,6 +436,7 @@ export async function selectHeartbeatRuntime(db: Db, input: HeartbeatRuntimeSele
     if (nativeReviewContext && !nativeReview) throw new Error("native_review_assignment_no_longer_available");
     const nativeReviewRequest = nativeReview
       ? buildNativeReviewRequest({
+          consultation: nativeReviewContext?.nativeConsultation,
           title: nativeReview.interaction.title,
           summary: nativeReview.interaction.summary,
           payload: nativeReview.interaction.payload,
@@ -783,18 +786,7 @@ export async function selectHeartbeatRuntime(db: Db, input: HeartbeatRuntimeSele
             issueId: issueRef.id,
             runId: run.id,
             agentId: agent.id,
-            interactionIds: Array.isArray(context.interactionIds)
-              ? [
-                  ...new Set([
-                    ...(interactionId ? [interactionId] : []),
-                    ...context.interactionIds.filter(
-                      (id): id is string => typeof id === "string",
-                    ),
-                  ]),
-                ]
-              : interactionId
-                ? [interactionId]
-                : [],
+            interactionIds: nativeResponseIds(interactionId, context.interactionIds, nativeReview),
           })),
       measureRunPhase("runtime_selection.runtime_context", () => buildNativeRuntimeContext({
         appTools: nativeReview || issueRef.workMode === "skill_test" ||
@@ -1051,6 +1043,9 @@ export async function selectHeartbeatRuntime(db: Db, input: HeartbeatRuntimeSele
           codexCliVersion: codexCliVersion!,
         });
       }
+      const policy = !nativeReviewRequest && issueRef.workMode === "standard" && executionMode !== "plan"
+        ? await organizationalRouting(db, { companyId: agent.companyId, agentId: agent.id, issueId: issueRef.id, runId: run.id }, "start")
+        : null;
       const buildExecution = ({ normalizedSessionId, resumedSession }: { normalizedSessionId: string; resumedSession: boolean }) =>
             buildNativeExecutionInput({
               onDeliveredContinuationMessages: (prompt, delivered, bootstrap) => deliveredContinuationByPrompt.set(prompt, { delivered, bootstrap }),
@@ -1062,6 +1057,7 @@ export async function selectHeartbeatRuntime(db: Db, input: HeartbeatRuntimeSele
               runId: run.id,
               issue: nativeReviewRequest ? { ...issueRef, title: `Review: ${issueRef.title}`, description: nativeReviewRequest } : issueRef,
               taskPrompt: [
+                policy?.prompt,
                 nativeReviewRequest ?? readNonEmptyString(
                   selectPaperclipTaskMarkdown(context, {
                     resumedSession: false,

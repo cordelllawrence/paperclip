@@ -783,8 +783,8 @@ describe("MarkdownBody", () => {
     expect(html).not.toContain("lucide-external-link");
   });
 
-  it("keeps fenced code blocks width-bounded and horizontally scrollable", () => {
-    const html = renderMarkdown("```text\nGET /heartbeat-runs/ca5d23fc-c15b-4826-8ff1-2b6dd11be096/log?offset=2062357&limitBytes=256000\n```");
+  it("keeps explicitly labelled source code horizontally scrollable", () => {
+    const html = renderMarkdown("```http\nGET /heartbeat-runs/00000000-0000-4000-8000-000000000042/log?offset=1000000&limitBytes=256000\n```");
 
     expect(html).toContain("<pre");
     expect(html).toContain('style="max-width:100%;overflow-x:auto"');
@@ -795,6 +795,8 @@ describe("MarkdownBody", () => {
 
     expect(html).toContain("paperclip-markdown-codeblock");
     expect(html).toContain("paperclip-markdown-codeblock-actions");
+    const styles = readFileSync(new URL("../index.css", import.meta.url), "utf8");
+    expect(styles).toMatch(/\.paperclip-markdown-codeblock > pre\s*\{[^}]*padding-top: 2\.35rem !important/);
     expect(html).toContain("position:absolute;top:0.4rem;right:0.4rem;display:inline-flex");
     expect(html).toContain("paperclip-markdown-codeblock-wrap");
     expect(html).toContain('aria-label="Wrap lines"');
@@ -804,12 +806,19 @@ describe("MarkdownBody", () => {
     expect(html).toContain("lucide-copy");
   });
 
+  it.each(["", "text", "plaintext", "md", "markdown"])("wraps prose blocks by default (%s)", language => {
+    const html = renderMarkdown("```" + language + "\nLong text\n```");
+    expect(html).toContain('aria-label="Unwrap lines"');
+    expect(html).toContain("white-space:pre-wrap");
+    expect(html).toContain("overflow-wrap:anywhere");
+  });
+
   it("renders code block actions for indented preformatted markdown blocks", () => {
     const html = renderMarkdown("Plan:\n\n    source fetch/sync -> signal inbox");
 
     expect(html).toContain("paperclip-markdown-codeblock");
     expect(html).toContain("paperclip-markdown-codeblock-wrap");
-    expect(html).toContain('aria-label="Wrap lines"');
+    expect(html).toContain('aria-label="Unwrap lines"');
     expect(html).toContain("paperclip-markdown-codeblock-copy");
   });
 

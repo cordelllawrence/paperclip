@@ -547,6 +547,7 @@ import {
 } from "../services/issue-thread-interaction-resolution.js";
 import { resolveSelectedSuggestedTasks } from "../services/issue-thread-interactions.js";
 import { presentReviewQuestion } from "../services/question-interaction-answers.js";
+import { measureHotRead } from "../services/hot-read-metrics.js";
 import {
   crossIssueInfluenceLimitError,
   crossIssueInfluenceRunContextError,
@@ -2405,6 +2406,9 @@ function shouldImplicitlyMoveCommentedIssueToTodo(input: {
   ) {
     return false;
   }
+  // Cancellation ends the assignment. A note on it is not an instruction
+  // to resume. Explicit reopen and resume requests are checked separately.
+  if (input.issueStatus === "cancelled") return false;
   // Only human comments should implicitly reopen finished work.
   // Agent-authored comments remain communicative unless reopen was explicit.
   if (input.actorType !== "user") return false;
@@ -3271,9 +3275,12 @@ function toCompactIssue(
     goalId: issue.goalId,
     parentId: issue.parentId,
     visibility: issue.visibility,
-    privacyRootIssueId: issue.privacyRootIssueId,
     title: issue.title,
-    description: issue.description,
+    // Description is dropped from narrow list projections (index, rows) to
+    // shrink the Tasks-page payload: the 1200-char base64-encoded body is
+    // the single largest contributor to the index response. The compact
+    // projection keeps it since callers can still filter on it client-side.
+    ...(overrides?.listProjection ? {} : { description: issue.description }),
     status: issue.status,
     ...(issue.scope !== undefined ? { scope: issue.scope } : {}),
     workMode: issue.workMode,
@@ -3283,15 +3290,12 @@ function toCompactIssue(
     assigneeUserId: issue.assigneeUserId,
     checkoutRunId: issue.checkoutRunId,
     executionRunId: issue.executionRunId,
-    executionAgentNameKey: issue.executionAgentNameKey,
-    executionLockedAt: issue.executionLockedAt,
     createdByAgentId: issue.createdByAgentId,
     createdByUserId: issue.createdByUserId,
     issueNumber: issue.issueNumber,
     identifier: issue.identifier,
     originKind: issue.originKind,
     originId: issue.originId,
-    originRunId: issue.originRunId,
     requestDepth: issue.requestDepth,
     billingCode: issue.billingCode,
     executionWorkspaceId: issue.executionWorkspaceId,
@@ -3334,18 +3338,30 @@ function toCompactIssue(
     ...(issue.isArchivedForMe !== undefined
       ? { isArchivedForMe: issue.isArchivedForMe }
       : {}),
-    activeRecoveryAction:
-      overrides && "activeRecoveryAction" in overrides
-        ? (overrides.activeRecoveryAction ?? null)
-        : (issue.activeRecoveryAction ?? null),
-    interruption:
-      overrides && "interruption" in overrides
-        ? (overrides.interruption ?? null)
-        : (issue.interruption ?? null),
-    successfulRunHandoff:
-      overrides && "successfulRunHandoff" in overrides
-        ? (overrides.successfulRunHandoff ?? null)
-        : (issue.successfulRunHandoff ?? null),
+    // These three are usually null on list rows. Emit them only when
+    // non-null so the row's JSON shrinks accordingly; the matching
+    // CompactIssue type declares them optional.
+    ...((() => {
+      const value =
+        overrides && "activeRecoveryAction" in overrides
+          ? (overrides.activeRecoveryAction ?? null)
+          : (issue.activeRecoveryAction ?? null);
+      return value === null ? {} : { activeRecoveryAction: value };
+    })()),
+    ...((() => {
+      const value =
+        overrides && "interruption" in overrides
+          ? (overrides.interruption ?? null)
+          : (issue.interruption ?? null);
+      return value === null ? {} : { interruption: value };
+    })()),
+    ...((() => {
+      const value =
+        overrides && "successfulRunHandoff" in overrides
+          ? (overrides.successfulRunHandoff ?? null)
+          : (issue.successfulRunHandoff ?? null);
+      return value === null ? {} : { successfulRunHandoff: value };
+    })()),
     ...(overrides?.listProjection ? { listProjection: overrides.listProjection } : {}),
   } as CompactIssue;
 }
@@ -6379,12 +6395,14 @@ export function issueRoutes(
   }
 
   async function actorCanReadCompanyScope(req: Request, companyId: string) {
-    const decision = await access.decide({
-      actor: req.actor,
-      action: "company_scope:read",
-      resource: { type: "company", companyId },
+    return measureHotRead("access.actor_can_read_company_scope", async () => {
+      const decision = await access.decide({
+        actor: req.actor,
+        action: "company_scope:read",
+        resource: { type: "company", companyId },
+      });
+      return decision.allowed;
     });
-    return decision.allowed;
   }
 
   function requireAgentRunId(req: Request, res: Response) {

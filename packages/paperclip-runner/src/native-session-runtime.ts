@@ -1,3 +1,4 @@
+import { turnProgress } from "./turn-progress.js";
 import { randomUUID } from "node:crypto";
 import { nativeSystemInstructions } from "./backends/runtime-context.js";
 
@@ -389,6 +390,8 @@ export interface ExecuteNativeSessionOptions {
   timeoutMs?: number;
   /** Total turn duration. Zero or no configured bound allows long-running work. */
   turnTimeoutMs?: number;
+  /** Optional additional time for a recently verified document revision. */
+  turnProgressGraceMs?: number;
   /** Abort admission while waiting for prior cleanup in the same domain. */
   signal?: AbortSignal;
   startup?: { deadlineAtMs: number; signal: AbortSignal };
@@ -1237,6 +1240,7 @@ async function consumeTurn(
   controlPlane: ControlPlanePort,
   input: NativeExecutionInput,
   timeoutMs: number,
+  progressGraceMs: number,
   runtimeInputLiveWindowMs: number,
   reusableSessionCancellationGraceMs: number,
   closeFailedSession: () => Promise<void>,
@@ -1259,6 +1263,7 @@ async function consumeTurn(
   checkpointProviderTurn?: (signal: AbortSignal, sourceSeq: number, startedTurnId?: string) => Promise<unknown>,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const progress = turnProgress(timeoutMs, progressGraceMs);
   const providerTurnWait = createProviderTurnWait({
     session,
     options: providerTurnWaitOptions,
@@ -1529,6 +1534,9 @@ async function consumeTurn(
       }
       if (stopConsumer) throw new Error("native event consumer stopped");
       if (receipt !== null) {
+        if (receipt.disposition === "committed" && event.eventType === "tool.execution.completed") {
+          progress.record(payload, Date.now());
+        }
         eventCount += receipt.disposition === "committed" ? 1 : 0;
         highestContiguousSourceSeq = Math.max(
           highestContiguousSourceSeq,
@@ -1797,11 +1805,18 @@ async function consumeTurn(
         if (timeoutMs <= 0) return;
         // Node timers overflow above ~24.8 days. Keep explicit long deadlines
         // in bounded chunks instead of accidentally firing them immediately.
-        const deadline = Date.now() + timeoutMs;
+        const started = Date.now();
+        let deadline = started + timeoutMs;
         const checkDeadline = () => {
           const remaining = deadline - Date.now();
           if (remaining <= 0) {
-            reject(new Error(`native session timed out after ${timeoutMs}ms`));
+            const extra = progress.extend(Date.now());
+            if (extra) {
+              deadline += extra;
+              checkDeadline();
+              return;
+            }
+            reject(new Error(`native session timed out after ${deadline - started}ms`));
           } else {
             timer = setTimeout(checkDeadline, Math.min(remaining, 2_147_483_647));
           }
@@ -3398,6 +3413,7 @@ export async function executeNativeSession(
               options.controlPlane,
               input,
               options.turnTimeoutMs ?? options.timeoutMs ?? 0,
+              options.turnProgressGraceMs ?? 0,
               options.runtimeInputLiveWindowMs ??
                 DEFAULT_NATIVE_RUNTIME_INPUT_LIVE_WINDOW_MS,
               options.keepSessionOpen

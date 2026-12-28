@@ -364,6 +364,20 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
                     <NavigationPinButton pinKey={to} label={label} pins={morePinControls} className="absolute right-0.5 top-1/2 size-8 -translate-y-1/2 rounded-sm opacity-0 transition-opacity group-hover/navigation-pin:opacity-100 group-focus-within/navigation-pin:opacity-100 pointer-coarse:opacity-100" />
                   </div>
                 </div>)}
+            {pinnedNavigation.canPin && unpinnedDestinations.length > 1 && (
+              <>
+                <div aria-hidden="true" className="my-1 border-t border-border" />
+                <button type="button" data-pin-remaining=""
+                  className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => {
+                    pendingMoreFocusRef.current = { kind: "pinned", label: unpinnedDestinations[0]!.label };
+                    pinnedNavigation.pinPages(unpinnedDestinations.map(item => item.to));
+                  }}>
+                  <Plus className="size-4 text-muted-foreground" aria-hidden />
+                  Pin all remaining pages
+                </button>
+              </>
+            )}
             </FlyoutContent>
           </Flyout>}
         </div>

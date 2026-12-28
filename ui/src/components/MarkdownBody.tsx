@@ -428,7 +428,9 @@ export const codeBlockActionStyle: React.CSSProperties = {
   minHeight: "1.55rem",
   padding: "0.2rem 0.4rem",
   borderRadius: "calc(var(--radius) - 4px)",
-  border: "1px solid color-mix(in oklab, var(--foreground) 14%, transparent)",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "color-mix(in oklab, var(--foreground) 14%, transparent)",
   backgroundColor: "var(--background)",
   color: "var(--muted-foreground)",
   fontSize: "var(--text-micro)",
@@ -746,7 +748,13 @@ function CodeBlock({
   const patchText = patchCode ? flattenText(code.props.children) : null;
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [wrapLines, setWrapLines] = useState(false);
+  // Plain and unlabelled blocks often contain entire agent deliverables.
+  // Respect a manual toggle even as the block streams in.
+  const language = isValidElement<{ className?: string }>(code)
+    ? code.props.className?.match(/(?:^|\s)language-(\S+)/)?.[1]
+    : undefined;
+  const wrapByDefault = !language || /^(?:text|txt|plain|plaintext|md|markdown)$/i.test(language);
+  const [wrapLines, setWrapLines] = useState(wrapByDefault);
   const preRef = useRef<HTMLPreElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 

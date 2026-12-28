@@ -1,3 +1,4 @@
+import { assertCompletionArtifact } from "../completion-document-gate.js";
 import { readRequiredQualityReview } from "../required-quality-review.js";
 import { pendingTaskRepository } from "../task-workspace-tools.js";
 import { onboardingFirstTaskCompletionAllowed } from "../onboarding-first-task-admission.js";
@@ -139,6 +140,7 @@ export async function nativeCompletionFeedback(
       contextSnapshot: reviewContext, allowResolvedByRunId: run.id,
     });
     if (review?.interaction.status === "pending" && result.reportedWorkDisposition !== "blocked") {
+      if (reviewContext.nativeConsultation) throw new Error("Answer with answer_consultation before finishing or report a concrete blocker.");
       throw new Error("Resolve your assigned review with resolve_review before finishing. If you cannot review the work, report the concrete blocker with paperclip_block.");
     }
     return review?.interaction.status === "pending"
@@ -191,6 +193,9 @@ export async function nativeCompletionFeedback(
         );
       }
       if (owner.agentId !== run.agentId) {
+        if (readiness.blockerIssueIds.length > 0 && readiness.allBlockersDone) {
+          throw new Error("All linked prerequisites are already complete. Do not repeat set_dependencies or paperclip_block for that work. Read the completed task and its saved documents, verify the result, and continue your own assignment. Only link a new dependency if separate work is genuinely missing.");
+        }
         throw new Error(
           'paperclip_block does not reassign this task or wake another agent. To wait on another agent\'s prerequisite work and resume this task afterward, create or link a dependency task with create_task and set_dependencies, then call paperclip_block. To hand this task over to another agent, use reassign_task. If a person must decide or intervene, call paperclip_block with blocker.owner.kind "user".',
         );
@@ -259,10 +264,33 @@ export async function nativeCompletionFeedback(
   const continuation = run.contextSnapshot?.executionContinuation as { objective?: unknown } | undefined;
   const objective = typeof continuation?.objective === "string"
     ? continuation.objective : [issue.title, issue.description].filter(Boolean).join("\n");
+  if (result.reportedWorkDisposition === "done" && !isConversation(issue) &&
+      issue.assigneeAgentId === run.agentId && issue.executionState?.status !== "pending") {
+    const gate = await assertCompletionArtifact({ db, issue, runId, objective, actorAgentId: run.agentId });
+    if (!gate.ok) throw new Error(gate.message);
+  }
   await validateNativeDeliverableEvidence(db, { companyId: run.companyId, issueId: issue.id, runId,
     objective, semanticToolReceipts: run.resultJson?.semanticToolReceipts,
     enteringConfiguredReview: !isConversation(issue) && completionReviewStageEntry(issue, run.agentId).kind === "starts" }, result);
   if (result.reportedWorkDisposition === "done") {
+    // Delegated work can exist even if the agent omitted set_dependencies.
+    const children = await db.select({ childId: issues.id }).from(issues).where(and(
+      eq(issues.companyId, run.companyId),
+      eq(issues.parentId, issue.id),
+      notInArray(issues.status, ["done", "canceled", "cancelled", "archived"]),
+    )).limit(10);
+    if (children.length) {
+      throw new Error(
+        `Cannot finish while child tasks are active. Use set_dependencies with these IDs: ${children.map(c => c.childId).join(", ")}. ` +
+        "Call paperclip_block to wait, then read the completed child reports before synthesizing.",
+      );
+    }
+    const readiness = await getDependencyReadiness();
+    if (readiness.unresolvedBlockerCount > 0) {
+      throw new Error(
+        `Cannot finish with unresolved dependencies (${readiness.unresolvedBlockerCount}). Call paperclip_block to wait for them.`,
+      );
+    }
     const quality = await readRequiredQualityReview(db, issue);
     if (!quality.satisfied) throw new Error(`Required human quality review is incomplete: ${JSON.stringify(quality.missing)}. Read each existing review and preserve approved unchanged outputs. For missing or revised outputs call request_human_input with a concise confirmation payload.qualityReview:{key} (or item_verdicts items with qualityReview:{key}), payload.target with the exact current output, top-level resolverPolicy:human_only and continuationPolicy:wake_assignee, and payload.supersedeOnUserComment:false. Do not omit payload or its bindings after a validation error. Wait for its recorded response; do not report done, create a generic completion review, or treat plan acceptance/file presence as quality approval.`);
   }
@@ -502,5 +530,8 @@ export async function nativeCompletionFeedback(
   const links = await savedDocumentLinks(db, run, issue);
   const documentGuidance = links.length
     ? ` When compatible with the requested response format, include these clickable links to this run's saved documents in your final response: ${links.join(" ")}` : "";
+  if (process.env.PAPERCLIP_CONCISE_COMPLETION === "1") {
+    return "Completion report accepted. Stop calling tools. Give the requested final response now." + documentGuidance;
+  }
   return "Completion report accepted. Task status will be committed after this turn and workspace finalization finish. Follow the user's explicitly requested final-response format, including an exact response when requested. Otherwise describe the completed work and any explicitly requested reviewer action. Do not claim an approval is needed unless one was requested. When compatible with the requested response format, present any created or updated Paperclip resources you cite as usable Markdown links [name](href), using resourceLinks or resource hrefs actually returned by tools, not only backtick-wrapped paths. Do not guess routes or invent links when no resource href was returned." + documentGuidance;
 }

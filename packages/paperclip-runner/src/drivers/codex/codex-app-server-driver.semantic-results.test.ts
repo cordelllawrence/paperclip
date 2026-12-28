@@ -244,7 +244,10 @@ describe("Codex app-server Codex driver", () => {
           arguments: reverseObjectKeys(result),
         },
       }),
-    ).toMatchObject({ success: true });
+    ).toMatchObject({
+      success: true,
+      contentItems: [{ type: "inputText", text: expect.stringContaining("already accepted") }],
+    });
     expect((await session.snapshot()).semanticResult?.callId).toBe("call-1");
     const changed = structuredClone(result);
     changed.summary = "Changed after commit.";

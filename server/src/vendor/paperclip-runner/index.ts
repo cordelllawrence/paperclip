@@ -298,3 +298,4 @@ export const archiveCursorCloudSessionCheckpoint = runner.archiveCursorCloudSess
 export const materializeNativeRuntimeSkills = runner.materializeNativeRuntimeSkills;
 export const remoteSkillNameFormatter = runner.remoteSkillNameFormatter;
 export const withInteractiveDecisionViewRequestHumanInput = runner.withInteractiveDecisionViewRequestHumanInput;
+export const runSystemOne = runner.runSystemOne;

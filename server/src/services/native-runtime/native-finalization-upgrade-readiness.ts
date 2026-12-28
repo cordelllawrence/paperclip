@@ -21,6 +21,7 @@ export async function readNativeFinalizationUpgradeReadiness(db: Db, input: {
         errorCode: heartbeatRuns.errorCode, nativePhase: heartbeatRuns.nativePhase, completionContractId: heartbeatRuns.completionContractId,
         createdAt: heartbeatRuns.createdAt,
         contextSnapshot: sql<Record<string, unknown>>`jsonb_strip_nulls(jsonb_build_object(
+          'nativeConsultation', ${heartbeatRuns.contextSnapshot}->'nativeConsultation',
           'nativeReviewInteractionId', ${heartbeatRuns.contextSnapshot}->'nativeReviewInteractionId',
           'nativeReviewDecisionId', ${heartbeatRuns.contextSnapshot}->'nativeReviewDecisionId'))`,
         runnerProfileJson: sql<Record<string, unknown>>`jsonb_build_object(

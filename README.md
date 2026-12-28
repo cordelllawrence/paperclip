@@ -1,3 +1,5 @@
+> **Local-model community fork.** We operate Paperclip as a digital organization using different locally hosted models. Hundreds of runs informed the changes here. See the [fork guide](FORK.md) for setup, tradeoffs and verification. The upstream quickstart installs upstream Paperclip. Build this checkout to use the changes.
+
 <p align="center">
   <img src="doc/assets/banner.jpg" alt="Paperclip is the app people use to manage AI agents for work." width="720" />
 </p>

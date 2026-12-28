@@ -219,7 +219,7 @@ vi.mock("@/context/CompanyContext", () => ({
 }));
 
 const mockUpdatePinnedNavigation = vi.fn((_companyId: string, data: { pins: string[] }) =>
-  Promise.resolve({ pins: data.pins, updatedAt: null }));
+  Promise.resolve({ pins: (seededPins = data.pins), updatedAt: null }));
 vi.mock("@/api/sidebarPreferences", () => ({
   sidebarPreferencesApi: {
     getPinnedNavigation: () => Promise.resolve({ pins: seededPins, updatedAt: null }),
@@ -454,6 +454,27 @@ describe("CoordinatorSidebar pinned and recents deduplication", () => {
     expect(container.querySelector('[role="region"][aria-label="Recents"]')).toBeNull();
   });
 
+  it("shows frequent destinations directly for a new profile", () => {
+    renderSidebar("/PAP/issues");
+    for (const to of ["projects", "agents/all", "artifacts", "dashboard"]) {
+      expect(container.querySelectorAll('a[href="/PAP/' + to + '"]')).toHaveLength(1);
+    }
+  });
+
+  it("adds remaining visible destinations in one action without replacing custom pins", async () => {
+    seedPins(["/skills", "/projects"]);
+    renderSidebar("/PAP/issues", { enableRecords: false });
+    expect(container.querySelector('a[href="/PAP/dashboard"]')).toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="More workspace pages"]')!.click());
+    await act(async () => document.body.querySelector<HTMLButtonElement>('[data-pin-remaining]')!.click());
+    const saved = mockUpdatePinnedNavigation.mock.calls.at(-1)![1].pins;
+    expect(saved.slice(0, 2)).toEqual(["/skills", "/projects"]);
+    expect(saved).toContain("/dashboard");
+    expect(saved).not.toContain("/records");
+    expect(new Set(saved).size).toBe(saved.length);
+    expect(container.querySelector('button[aria-label="More workspace pages"]')).toBeNull();
+  });
+
   it("hides Databases from More and Pinned navigation when enableRecords is disabled", () => {
     seedPins(["/records"]);
 
@@ -470,6 +491,7 @@ describe("CoordinatorSidebar pinned and recents deduplication", () => {
   });
 
   it("shows Databases under More by default and allows pinning when enableRecords is enabled", () => {
+    seedPins(["/apps"]);
     renderSidebar("/PAP/issues", { enableRecords: true });
 
     expect(container.querySelector('a[href="/PAP/records"]')).toBeNull();

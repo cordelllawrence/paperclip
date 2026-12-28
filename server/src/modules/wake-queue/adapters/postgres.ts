@@ -418,8 +418,37 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
             eq(agentWakeupRequests.status, DEFERRED_WAKE_STATUS),
           ),
         )
-        .returning({ id: agentWakeupRequests.id });
-      return rows.length > 0;
+        .returning();
+      const cancelled = rows[0];
+      if (!cancelled) return false;
+
+      // A native status intent and its deferred dispatch are separate rows.
+      // Only the dispatch can be promoted. Once a terminal task cancels it,
+      // its unbound intent must not stay coalesced with no run forever.
+      const payload = parseObject(cancelled.payload);
+      const context = parseObject(payload._paperclipWakeContext);
+      const intentId = readNonEmptyString(context.nativeStatusWakeIntentId);
+      if (issueId && isUuidLike(issueId) && payload.issueId === issueId && context.issueId === issueId
+        && intentId && isUuidLike(intentId) && cancelled.runId === null
+        && cancelled.requestedByActorType === "system"
+        && cancelled.requestedByActorId === `native-status-wake-dispatch:${intentId}`
+        && context.statusDecisionSource === "native_status_decision") {
+        await tx.update(agentWakeupRequests)
+          .set({ status: "cancelled", finishedAt: now, error: reason, updatedAt: now })
+          .where(and(
+            eq(agentWakeupRequests.id, intentId), eq(agentWakeupRequests.companyId, companyId),
+            eq(agentWakeupRequests.agentId, agentId),
+            eq(agentWakeupRequests.requestedByActorType, "system"),
+            eq(agentWakeupRequests.requestedByActorId, "native-status-committer"),
+            sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+            sql`${agentWakeupRequests.idempotencyKey} IS NOT DISTINCT FROM ${cancelled.idempotencyKey}`,
+            inArray(agentWakeupRequests.status, ["claimed", "coalesced"]),
+            isNull(agentWakeupRequests.runId), isNull(agentWakeupRequests.finishedAt),
+            sql`exists (select 1 from ${issues} where ${issues.id} = ${issueId}
+              and ${issues.companyId} = ${companyId} and ${issues.status} in ('done','cancelled'))`,
+          ));
+      }
+      return true;
     },
 
     async normalizeDeferredWakeCommentIds({ companyId, wakeId, payload, liveCommentIds, now }) {

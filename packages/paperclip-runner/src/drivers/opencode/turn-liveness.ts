@@ -43,7 +43,7 @@ export function resolveOpenCodeTurnLivenessPolicy(
   };
 }
 
-export type OpenCodeStallCode = "opencode_turn_stalled" | "opencode_retry_stalled";
+export type OpenCodeStallCode = "opencode_turn_stalled" | "opencode_retry_stalled" | "opencode_repeated_exploration_denial" | "opencode_repeated_document_rejection";
 
 export interface OpenCodeTurnStallDecision {
   code: OpenCodeStallCode;

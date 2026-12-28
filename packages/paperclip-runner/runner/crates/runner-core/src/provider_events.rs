@@ -890,19 +890,19 @@ fn measurement(value: &Value) -> Value {
     })
 }
 
+fn explicit_context_usage(usage: &Value) -> Option<Value> {
+    let context = usage.get("context")?;
+    let window = context.get("windowTokens")?.as_u64().filter(|n| *n > 0)?;
+    let used = context.get("usedTokens")?.as_u64()?;
+    Some(json!({"usedTokens": used, "windowTokens": window}))
+}
+
 /// Context-window occupancy from a Codex `thread/tokenUsage/updated` payload.
 /// Codex sizes the live context by the most recent request's total tokens.
 pub(crate) fn codex_context_usage(params: &Value) -> Option<Value> {
     let usage = params.get("tokenUsage").unwrap_or(params);
-    if let Some(context) = usage.get("context") {
-        let window = context
-            .get("windowTokens")
-            .and_then(Value::as_u64)
-            .filter(|value| *value > 0);
-        let used = context.get("usedTokens").and_then(Value::as_u64);
-        if let (Some(used), Some(window)) = (used, window) {
-            return Some(json!({"usedTokens": used, "windowTokens": window}));
-        }
+    if let Some(context) = explicit_context_usage(usage) {
+        return Some(context);
     }
     let window = usage
         .get("modelContextWindow")
@@ -1918,6 +1918,11 @@ pub fn normalize_codex_notification_with_subagents(
                 "runDeltaAvailable": run_delta.is_some(),
                 "runDelta": measurement(run_delta.unwrap_or(&Value::Null)),
             });
+            // OpenCode uses this shared path without Codex's accounting pass.
+            // Its last counters span a turn, so only carry explicit occupancy.
+            if let Some(context) = params.get("tokenUsage").and_then(explicit_context_usage) {
+                payload["context"] = context;
+            }
             if let Some(upstream_provider) = usage_text("upstreamProvider") {
                 payload["upstreamProvider"] = Value::String(upstream_provider);
             }
@@ -2182,7 +2187,7 @@ pub fn normalize_codex_notification_with_subagents(
                     "transport": match item_type { "mcpToolCall" => "mcp", "dynamicToolCall" => "dynamic", "builtinToolCall" => "builtin", _ => "process" },
                     "operation": if item_type == "commandExecution" { codex_command_operation(provider_item) } else { "unknown" },
                     "name": provider_item.get("tool").or_else(|| provider_item.get("command")).and_then(Value::as_str).map(|value| bounded_text(value, 240)),
-                    "target": if item_type == "commandExecution" { codex_command_target(provider_item, cwd) } else { Value::Null },
+                    "target": if item_type == "commandExecution" { codex_command_target(provider_item, cwd) } else { document_write_target(provider_item) },
                     "namespace": provider_item.get("server").and_then(Value::as_str).map(|value| bounded_text(value, 240)),
                     "readOnly": provider_item.get("readOnlyHint").and_then(Value::as_bool),
                     "status": provider_status(string(provider_item.get("status")), completed),
@@ -2960,6 +2965,26 @@ fn codex_command_operation(item: &Value) -> &'static str {
     }
 }
 
+fn document_write_target(item: &Value) -> Value {
+    let tool = item["tool"].as_str().unwrap_or_default();
+    let name = tool.strip_prefix("paperclip_").unwrap_or(tool);
+    if !matches!(name, "write_document" | "write_task_document") {
+        return Value::Null;
+    }
+    let target = item["target"].as_str().unwrap_or_default();
+    match target.strip_prefix("document:") {
+        Some(hash)
+            if hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) =>
+        {
+            Value::String(target.to_owned())
+        }
+        _ => Value::Null,
+    }
+}
+
 /// The single file a read-only command touched, relative to the command's cwd.
 fn codex_command_target(item: &Value, workspace_root: Option<&str>) -> Value {
     let actions = codex_command_actions(item);
@@ -3276,6 +3301,34 @@ mod tests {
             let usage = normalize_acpx_status(&missing, "item", "turn-1", 1);
             assert!(usage[0].payload.get("context").is_none());
         }
+    }
+
+    #[test]
+    fn opencode_proxy_context_survives_shared_notification_normalization() {
+        let mut params = json!({"tokenUsage": {
+            "context": {"usedTokens": 42, "windowTokens": 8192, "extra": true},
+            "total": {"inputTokens": 90000, "outputTokens": 100},
+            "last": {"inputTokens": 7000, "outputTokens": 5}
+        }});
+        let normalize = |value: &Value| {
+            normalize_codex_notification("thread/tokenUsage/updated", value)
+                .remove(0)
+                .payload
+        };
+        let usage = normalize(&params);
+        assert_eq!(
+            usage["context"],
+            json!({"usedTokens": 42, "windowTokens": 8192})
+        );
+        assert_eq!(usage["cumulative"]["inputTokens"], 90000);
+        assert_eq!(usage["runDelta"]["inputTokens"], 7000);
+        params["tokenUsage"]["context"]["windowTokens"] = json!(0);
+        assert!(normalize(&params).get("context").is_none());
+        params["tokenUsage"]
+            .as_object_mut()
+            .unwrap()
+            .remove("context");
+        assert!(normalize(&params).get("context").is_none());
     }
 
     #[test]
@@ -4258,6 +4311,28 @@ mod tests {
         assert_eq!(events[0].payload["outputTruncated"], true);
         assert_eq!(events[0].payload["outputBytes"], 32);
         assert!(!events[0].payload.to_string().contains("top-secret"));
+    }
+
+    #[test]
+    fn preserves_only_opaque_document_write_targets() {
+        let digest = format!("document:{}", "a".repeat(64));
+        let target = |tool: &str, value: &str| {
+            normalize_codex_notification(
+                "item/completed",
+                &json!({
+                    "threadId": "session", "turnId": "turn", "item": {
+                        "id": "edit", "type": "builtinToolCall", "tool": tool,
+                        "status": "completed", "target": value
+                    }
+                }),
+            )[0]
+            .payload["target"]
+                .clone()
+        };
+        assert_eq!(target("paperclip_write_document", &digest), digest);
+        assert_eq!(target("paperclip_write_task_document", &digest), digest);
+        assert!(target("paperclip_write_document", "private").is_null());
+        assert!(target("read", &digest).is_null());
     }
 
     #[test]

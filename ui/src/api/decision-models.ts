@@ -1,7 +1,10 @@
-import type { DecisionConnectionChoice, DecisionHistoryEntry, DecisionModelSettings, DecisionResult, UpdateDecisionModel } from "@paperclipai/shared";
+import type { LocalDecisionModes, LocalDecisionSettings, DecisionConnectionChoice, DecisionHistoryEntry, DecisionModelSettings, DecisionResult, UpdateDecisionModel } from "@paperclipai/shared";
 import { api } from "./client";
-export interface DecisionSettingsResponse { canManage: boolean; settings: DecisionModelSettings | null; choices: DecisionConnectionChoice[] }
+export interface DecisionSettingsResponse { local?: LocalDecisionSettings; canManage: boolean; settings: DecisionModelSettings | null; choices: DecisionConnectionChoice[] }
 export const decisionModelsApi = {
+  updateLocal: (companyId: string, modes: LocalDecisionModes) =>
+    api.put<LocalDecisionSettings>(`/companies/${companyId}/decision-model/local`, modes),
+  testLocal: (companyId: string) => api.post<{ ok: boolean }>(`/companies/${companyId}/decision-model/local/test`, {}),
   settings: (companyId: string) => api.get<DecisionSettingsResponse>(`/companies/${companyId}/decision-model`),
   update: (companyId: string, settings: UpdateDecisionModel) => api.put<DecisionModelSettings>(`/companies/${companyId}/decision-model`, settings),
   test: (companyId: string) => api.post<DecisionResult>(`/companies/${companyId}/decision-model/test`, {}),

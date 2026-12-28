@@ -1,10 +1,22 @@
 import { createServer as createHttpServer } from "node:http";
-import { describe, expect, it } from "vitest";
+import { resolveOpenCodeProviderRoute } from "./provider-proxy.js";
+import { describe, expect, it, vi } from "vitest";
 import { openCodeServerDriverInternals } from "./opencode-server-driver.js";
 
 const { startOpenCodeProviderProxy } = openCodeServerDriverInternals;
 
 describe("OpenCode provider proxy traffic", () => {
+  it("uses the host registry only when the agent did not supply one", () => {
+    const registry = JSON.stringify({ local: { baseUrl: "http://localhost:8080/v1" } });
+    vi.stubEnv("PAPERCLIP_LOCAL_PROVIDERS", registry);
+    try {
+      expect(resolveOpenCodeProviderRoute("local", undefined, {})?.baseUrl).toBe("http://localhost:8080/v1");
+      expect(resolveOpenCodeProviderRoute("local", undefined, { PAPERCLIP_LOCAL_PROVIDERS: "{}" })).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("counts finished and still-streaming model responses", async () => {
     const frame = 'data: {"choices":[{"delta":{"content":"x"}}]}\n\n';
     let heldResponseWritten!: () => void;

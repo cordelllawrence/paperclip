@@ -46,6 +46,20 @@ function readOrRecordEligibility(companyId: string, completedTasks: number) {
 }
 
 /**
+ * The milestone query shouldn't run when this browser has already recorded
+ * ineligibility for this company. Returns `null` on unknown state (missing
+ * entry, read failure, or no companyId yet), which keeps the query enabled
+ * so the decision still gets made on first visit.
+ */
+function readSavedEligibility(companyId: string | null): "eligible" | "ineligible" | null {
+  if (!companyId) return null;
+  try {
+    const saved = window.localStorage.getItem(`paperclip.github-star-prompt.eligibility.${companyId}`);
+    return saved === "eligible" || saved === "ineligible" ? saved : null;
+  } catch { return null; }
+}
+
+/**
  * Asks self-hosted users to star the repository once they have finished
  * enough tasks to know whether Paperclip helps them. It shows at most once
  * per browser: showing it counts as seen, so a reload or another open tab
@@ -64,7 +78,12 @@ export function GitHubStarPrompt() {
   const selfHosted = health.isSuccess && !health.data.cloud;
   const onboardingCheckCompanyId = chatChromeReady && selfHosted && !seen && !loading && !onboardingOpen ? selectedCompanyId : null;
   const onboardingInProgress = useOnboardingInProgress(onboardingCheckCompanyId);
-  const eligible = Boolean(onboardingCheckCompanyId) && !onboardingInProgress;
+  // Short-circuit: if this browser has already recorded `ineligible` for the
+  // selected company, skip the completed-tasks probe entirely — it will not
+  // change the outcome and saves a round trip on every page load for the
+  // common case of a long-lived instance that saw the prompt once already.
+  const savedEligibility = readSavedEligibility(onboardingCheckCompanyId);
+  const eligible = Boolean(onboardingCheckCompanyId) && !onboardingInProgress && savedEligibility !== "ineligible";
   const done = useQuery({
     queryKey: queryKeys.issues.starPromptDone(selectedCompanyId ?? "__none__"),
     queryFn: ({ signal }) =>

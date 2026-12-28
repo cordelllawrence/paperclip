@@ -1947,6 +1947,23 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
     const workspaceProviderFailure = !stoppedDuringFailure ? findWorkspaceProviderFailureSummary(err) : null;
     const nativePreDispatchFailure = !stoppedDuringFailure && nativeTerminalFailureCode === null
       ? await nativePreDispatchFailureResult(run.id, nativeDispatchMayHaveStarted) : null;
+    // Include the attempt count so operators can distinguish retries from one long run.
+    const nativeAttemptsSummary = !stoppedDuringFailure && run.runtimeMode === "native"
+      ? await db.select({ attempt: nativeRunFinalizations.attempt })
+          .from(nativeRunFinalizations)
+          .where(and(
+            eq(nativeRunFinalizations.companyId, run.companyId),
+            eq(nativeRunFinalizations.runId, run.id),
+          ))
+          .limit(1)
+          .then(rows => rows[0]
+            // maxAttempts matches execution-projection.ts default (3). A single
+            // constant for this lives in execution-projection but is not exported;
+            // inlining keeps the patch surgical.
+            ? { attempt: rows[0].attempt, maxAttempts: 3 }
+            : null)
+          .catch(() => null)
+      : null;
     const deferFailedStatusBroadcast = failureOutcome === "failed";
     const failedRunPatch = {
       error: message,
@@ -1975,6 +1992,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
             {}),
           ...(stoppedDuringFailure ? controllerLeaseLossResultJson(signal) : {}),
           ...nativePreDispatchFailure,
+          ...(nativeAttemptsSummary ? { nativeAttempts: nativeAttemptsSummary } : {}),
           ...(!legacyAdapterEntered && run.runtimeMode !== "native"
             ? {
                 executionRecovery: {

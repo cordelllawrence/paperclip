@@ -186,7 +186,7 @@ import {
   type ActivityPublication,
 } from "./activity-log.js";
 import { evaluateAgentInvokabilityFromDb } from "./agent-invokability.js";
-import { getNativeReviewAssignment } from "./native-runtime/native-review-participant.js";
+import { getNativeReviewAssignment, readNativeReviewAssignmentContext } from "./native-runtime/native-review-participant.js";
 import {
   assertIssueReviewVerdictActorAllowed,
   isIssueReviewVerdictInteraction,
@@ -8231,6 +8231,7 @@ export function issueThreadInteractionService(
         // Serialize against task completion/cancellation and use the persisted
         // status, including when the caller read the task before it closed.
         const [issueRow] = await tx.select({
+          executionRunId: issues.executionRunId,
           status: issues.status,
           identifier: issues.identifier,
           channelId: issues.channelId,
@@ -8248,6 +8249,19 @@ export function issueThreadInteractionService(
           if (!historicalAnswer) throw interactionIssueClosedError();
         }
         await assertInteractionRunWriteAllowed(tx as unknown as Db, issue, actor, [JSON.stringify(input)]);
+        // An answer can race a reassignment or a board decision between the
+        // manager tool's preflight and this HTTP request. Recheck under lock.
+        if (actor.agentId && actor.runId) {
+          const [run] = await tx.select({ snapshot: heartbeatRuns.contextSnapshot }).from(heartbeatRuns)
+            .where(and(eq(heartbeatRuns.id, actor.runId), eq(heartbeatRuns.companyId, issue.companyId),
+              eq(heartbeatRuns.agentId, actor.agentId)));
+          const scope = readNativeReviewAssignmentContext(run?.snapshot);
+          if (scope?.nativeConsultation && (scope.nativeReviewInteractionId !== interactionId ||
+              !await getNativeReviewAssignment(tx as unknown as Db, {
+                companyId: issue.companyId, issueId: issue.id, agentId: actor.agentId,
+                contextSnapshot: scope, actingRunId: actor.runId, issueExecutionRunId: issueRow.executionRunId,
+              }))) throw conflict("This manager consultation is no longer current or assigned to this run.");
+        }
         await notifyChatRunMilestones(tx, current);
         await releaseDecisionHeldExecution(tx, current);
         await mutationOptions.beforeResolveInTransaction?.(tx);

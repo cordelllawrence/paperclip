@@ -34,6 +34,29 @@ async function rpc(
 }
 
 describe("OpenCode MCP bridge", () => {
+  it("caps exploration without charging replays or preventing publication", async () => {
+    const handler = vi.fn(async () => "ok");
+    const bridge = await startOpenCodeMcpBridge({
+      explorationLimit: 1,
+      tools: ["search_tasks", "write_document", "comment_on_task"].map(name => ({ name, inputSchema: { type: "object" } })),
+      handler,
+    });
+    bridges.push(bridge);
+    const call = async (id: number, name = "search_tasks") =>
+      (await (await rpc(bridge, { id, method: "tools/call", params: { name, arguments: {} } })).json() as { result: { isError?: boolean } }).result;
+    expect((await call(1)).isError).not.toBe(true);
+    expect((await call(2)).isError).toBe(true);
+    expect((await call(1)).isError).not.toBe(true);
+    expect((await call(3, "paperclip_write_document")).isError).not.toBe(true);
+    expect((await call(4, "paperclip_comment_on_task")).isError).not.toBe(true);
+    await call(5);
+    await call(6);
+    expect((await call(7, "write_document")).isError).not.toBe(true);
+    expect((await call(8)).isError).toBe(true);
+    expect((await call(9, "comment_on_task")).isError).toBe(true);
+    expect(handler).toHaveBeenCalledTimes(4);
+  });
+
   it("keeps a durable call pending across the ordinary timeout and replays its one result", async () => {
     let started!: () => void;
     const begun = new Promise<void>(resolve => { started = resolve; });
@@ -326,13 +349,36 @@ describe("OpenCode MCP bridge", () => {
     expect(await conflict.json()).toMatchObject({ result: { isError: true, content: [{ text: "Duplicate call identity conflict." }] } });
   });
 
+  it("advertises one OpenCode namespace and retains admitted names for dispatch", async () => {
+    const names = ["paperclip_finish", "paperclip_block", "paperclip_search_assigned_tools", "paperclip_call_assigned_tool", "write_document"];
+    const handler = vi.fn(async (call: { tool: string }) => ({ operation: call.tool }));
+    const bridge = await startOpenCodeMcpBridge({
+      advertiseAssignedToolAliases: true,
+      tools: names.map(name => ({ name, inputSchema: { type: "object" } })),
+      handler,
+    });
+    bridges.push(bridge);
+    const list = await (await rpc(bridge, { id: "list", method: "tools/list" })).json() as { result: { tools: { name: string }[] } };
+    const advertised = list.result.tools.map((t: { name: string }) => "paperclip_" + t.name);
+    expect(advertised.sort()).toEqual([...names.slice(0, 4), "paperclip_write_document"].sort());
+    for (const name of names) {
+      const alias = name.replace(/^paperclip_/, "");
+      for (const spelling of new Set([alias, name, "paperclip_" + name])) {
+        const res = await (await rpc(bridge, { id: name + spelling, method: "tools/call", params: { name: spelling, arguments: {} } })).json();
+        expect(res).toHaveProperty("result");
+        expect(res).not.toHaveProperty("result.isError", true);
+        expect(handler).toHaveBeenLastCalledWith(expect.objectContaining({ tool: name }));
+      }
+    }
+  });
+
   it("preserves declared prefixed operation IDs through HTTP MCP and rejects undeclared aliases", async () => {
     const names = ["paperclip_search_assigned_tools", "paperclip_call_assigned_tool", "search_assigned_tools", "call_assigned_tool"];
     const handler = vi.fn(async call => ({ operation: call.tool }));
     const bridge = await startOpenCodeMcpBridge({ advertiseAssignedToolAliases: true, tools: names.map(name => ({ name, inputSchema: { type: "object" } })), handler });
     bridges.push(bridge);
     const listed = await (await rpc(bridge, { id: "list", method: "tools/list" })).json() as { result: { tools: Array<{ name: string }> } };
-    expect(listed.result.tools.map(tool => tool.name)).toEqual([...names, "paperclip_finish", "paperclip_block"]);
+    expect(listed.result.tools.map(tool => tool.name)).toEqual([...names, "finish", "block"]);
     for (const [i, name] of names.entries()) {
       for (const [j, prefix] of ["", "paperclip_", "paperclip__", "paperclip."].entries()) {
         const called = prefix === "paperclip_" && !name.startsWith("paperclip_") ? name : prefix + name;
@@ -358,7 +404,7 @@ describe("OpenCode MCP bridge", () => {
       const list = await (await rpc(bridge, { id, method: "tools/list" })).json() as { result: { tools: { name: string }[] } };
       const registry = new Map(list.result.tools.map(tool => [`paperclip_${tool.name}`, tool.name]));
       expect(registry.get(name)).toBe("search_assigned_tools");
-      expect(registry.get(`paperclip_${name}`)).toBe(name);
+      expect(registry.has(`paperclip_${name}`)).toBe(false);
       const params = { name: registry.get(name), arguments: id === 1 ? {} : { query: "sample" } };
       const reply = await (await rpc(bridge, { id: id + 2, method: "tools/call", params })).json();
       if (id === 1) expect(reply).toMatchObject({ result: { isError: true } });
@@ -718,4 +764,121 @@ describe("repeated identical tool input rejections", () => {
       .toBe('Invalid tool input for paperclip_finish: continuation is only for reportedWorkDisposition: "yielded". Use continuation: null or omit it for done, completed, or needs_review.');
     expect((await call(bridge, "f2", { ...report, reportedWorkDisposition: "yielded", continuation }, "paperclip_finish")).result.isError).toBeUndefined();
   });
+});
+
+it("restricts direct calls and discovery to offered task tools even after exploration stops", async () => {
+  const handler = vi.fn(async () => "ok");
+  const allowed = ["answer_consultation", "read_document", "find_resources", "search_tasks",
+    "request_human_input", "write_task_document", "list_task_documents", "read_tool_result"];
+  const tools = [...allowed, "call_api", "workspace_read", "load_tool_group"]
+    .map(name => ({ name, inputSchema: { type: "object" } }));
+  const bridge = await startOpenCodeMcpBridge({
+    internalOnly: true, explorationLimit: 1, tools, addCompletionTools: false, handler,
+    privateTools: [{ name: "secret", inputSchema: { type: "object" } }],
+  });
+  bridges.push(bridge);
+  const listing = await (await rpc(bridge, { id: 0, method: "tools/list" })).json() as { result: { tools: { name: string }[] } };
+  expect(listing.result.tools.map(t => t.name)).toEqual(allowed);
+  let id = 0;
+  async function call(name: string) {
+    const response = await rpc(bridge, { id: ++id, method: "tools/call", params: { name, arguments: {} } });
+    return (await response.json() as { result: { isError?: boolean } }).result.isError === true;
+  }
+  for (const name of ["call_api", "paperclip_workspace_read", "secret", "load_tool_group", "resolve_review"]) {
+    expect(await call(name)).toBe(true);
+  }
+  expect(handler).not.toHaveBeenCalled();
+  expect(await call("search_tasks")).toBe(false);
+  for (let i = 0; i < 3; i++) expect(await call("search_tasks")).toBe(true);
+  for (const name of ["find_resources", "list_task_documents", "read_tool_result", "read_document"]) {
+    expect(await call(name)).toBe(false);
+    expect(await call(name)).toBe(false);
+  }
+  expect(await call("find_resources")).toBe(true);
+  for (const name of ["answer_consultation", "request_human_input", "write_task_document"]) {
+    expect(await call(name)).toBe(false);
+  }
+});
+
+it("keeps repeated RPC IDs local to a bridge while namespacing controller calls", async () => {
+  const ids: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const bridge = await startOpenCodeMcpBridge({
+      scopeCallIds: true, tools: [{name: "probe", inputSchema: {type:"object"}}],
+      handler: async call => { ids.push(call.callId); return "ok"; },
+    });
+    bridges.push(bridge);
+    for (let j = 0; j < 2; j++) {
+      const response = await rpc(bridge, { id: 1, method: "tools/call", params: { name: "probe", arguments: {} } });
+      expect(await response.json()).toMatchObject({ id: 1, result: {} });
+    }
+  }
+  expect(ids).toHaveLength(2);
+  expect(new Set(ids).size).toBe(2);
+});
+
+it("pages authorized Unicode reads and keeps failed edits separate across targets and replays", async () => {
+  const body = '🛠️"\n'.repeat(2000);
+  let revision = "first";
+  const seen: unknown[] = [];
+  const bridge = await startOpenCodeMcpBridge({
+    compactToolOutput: true,
+    tools: ["read_task_document", "write_task_document"].map(name => ({
+      name, inputSchema: { type: "object", properties: { key: { type: "string" }, taskId: { type: "string" } }, additionalProperties: false },
+    })),
+    handler: async call => {
+      seen.push(call.arguments);
+      if (call.tool === "read_task_document") return { text: JSON.stringify({ document: { body, latestRevisionId: revision } }) };
+      if (seen.length === 1) return { success: false, error: "conflict" };
+      return { disposition: "applied", document: { body, latestRevisionId: revision } };
+    },
+  });
+  bridges.push(bridge);
+  const send = async (id: number, name: string, args: object) =>
+    (await (await rpc(bridge, { id, method: "tools/call", params: { name, arguments: args } })).json()).result;
+  const target = { taskId: "a", key: "plan" };
+  const edit = (id: number) => send(id, "write_task_document", target);
+  const done = (id: number) => send(id, "paperclip_finish", { reportedWorkDisposition: "done", summary: "Updated plan", completionClaim: { contractRevision: "r", objectiveSatisfied: true, criteria: [], remainingWork: [] }, evidence: [], verification: [] });
+  await edit(1);
+  await send(2, "write_task_document", { ...target, taskId: "b" });
+  expect((await done(3)).isError).toBe(true);
+  const saved = await edit(4);
+  expect(JSON.parse(saved.content[0].text).document.bodyOmitted).toBe(true);
+  await edit(1);
+  expect((await done(5)).isError).toBeFalsy();
+  let joined = "";
+  let cursor = 0;
+  let id = 6;
+  do {
+    const result = await send(id++, "read_task_document", { ...target, bodyOffset: cursor });
+    expect(seen.at(-1)).toEqual(target);
+    expect(Buffer.byteLength(result.content[0].text)).toBeLessThan(3500);
+    const page = JSON.parse(result.content[0].text);
+    joined += page.body;
+    cursor = page.nextBodyOffset;
+  } while (cursor && id < 40);
+  expect(joined).toEqual(body);
+  revision = "second";
+  const changed = await send(id, "read_task_document", { ...target, bodyOffset: 2 });
+  expect(changed.content[0].text).toMatch(/restart/i);
+});
+
+it("summarizes large task API results and keeps taskOffset local", async () => {
+  const handler = vi.fn(async (_call: unknown) => ({
+    ok: true, apiOperationId: "read", data: { id: "task", description: "x".repeat(5000) },
+  }));
+  const bridge = await startOpenCodeMcpBridge({
+    compactToolOutput: true, handler,
+    tools: [{ name: "get_task", inputSchema: { type: "object", properties: {}, additionalProperties: false } }],
+  });
+  bridges.push(bridge);
+  const read = async (id: number, args: object) => {
+    const response = await rpc(bridge, { id, method: "tools/call", params: { name: "get_task", arguments: args } });
+    return JSON.parse((await response.json()).result.content[0].text).data;
+  };
+  expect(await read(1, {})).toMatchObject({ id: "task", partial: true });
+  const first = await read(2, { taskOffset: 0 });
+  const last = await read(3, { taskOffset: first.nextTaskOffset });
+  expect(JSON.parse(first.jsonFragment + last.jsonFragment).description).toHaveLength(5000);
+  expect(handler.mock.calls[2]![0]).toMatchObject({ arguments: {} });
 });

@@ -127,6 +127,28 @@ describe("onboarding first-task gating in AnnouncementWell and GitHubStarPrompt"
     expect(issuesApiMock.listCompact).not.toHaveBeenCalled();
   });
 
+  it("skips the done-task probe in GitHubStarPrompt when the company is already marked ineligible", async () => {
+    issuesApiMock.listCompact.mockResolvedValue([]);
+    queryClient.setQueryData(queryKeys.health, { cloud: null });
+    window.localStorage.setItem(
+      "paperclip.github-star-prompt.eligibility.company-1",
+      "ineligible",
+    );
+    // Not seen yet, self-hosted, onboarding complete -> the AnnouncementWell onboarding
+    // probe may still fire with status=done&limit=1, but the star-prompt done probe
+    // (status=done&limit=STAR_PROMPT_COMPLETED_TASKS, projection=index) must not.
+    await act(async () => {
+      root.render(<QueryClientProvider client={queryClient}><GitHubStarPrompt /></QueryClientProvider>);
+    });
+    const starPromptCalls = issuesApiMock.listCompact.mock.calls.filter(
+      ([, filters]: readonly unknown[]) => {
+        const f = filters as { limit?: number; projection?: string; status?: string };
+        return f?.status === "done" && f?.limit === 5 && f?.projection === "index";
+      },
+    );
+    expect(starPromptCalls).toHaveLength(0);
+  });
+
   it("keeps settled onboardingFirstTask fresh indefinitely across remounts while active onboarding still refetches when stale", async () => {
     vi.useFakeTimers();
     try {

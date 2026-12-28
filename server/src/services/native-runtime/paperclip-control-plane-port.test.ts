@@ -14,6 +14,7 @@ import { renderPaperclipWakePrompt } from "@paperclipai/adapter-utils/server-uti
 import { ONBOARDING_FIRST_TASK_ORIGIN_KIND } from "@paperclipai/shared";
 import { readCompletedAssistantMessageCandidate, resolveHeartbeatRunResponse, selectHeartbeatRunFinalAgentMessage } from "../heartbeat-run-summary.js";
 import {
+  issueQuestionResponseDeliveries,
   activityLog,
   agentWakeupRequests,
   agents,
@@ -60,6 +61,7 @@ import { nativeSha256 } from "./canonical.js";
 import { NativeRunCoordinatorStore } from "./native-run-coordinator-store.js";
 import { finalizeNativeRun, repairCommittedNativeChatResponse } from "./native-run-finalizer.js";
 import { nativeRuntimeContextFixture } from "./runtime-context.test-fixture.js";
+import { projectNativeRuntimeRequest } from "./native-question-bridge.js";
 import { issueThreadInteractionService } from "../issue-thread-interactions.js";
 import { documentService } from "../documents.js";
 import { claimNativeReviewExecutionLock, getNativeReviewAssignment } from "./native-review-participant.js";
@@ -1908,7 +1910,8 @@ describe("PaperclipControlPlanePort conformance", () => {
               {
                 id: "recovery-option",
                 prompt: "Which option should recovery use?",
-                required: true,
+                required: false,
+                customAnswer: { enabled: true },
                 answerMode: "single_select",
                 options: [
                   { id: "safe", label: "Safe recovery" },
@@ -1934,6 +1937,12 @@ describe("PaperclipControlPlanePort conformance", () => {
       sourceInstanceId: runnerInstanceId,
     });
 
+    const live = await projectNativeRuntimeRequest({
+      db,
+      binding: { ...binding, normalizedSessionId: sessionId, runnerSourceInstanceId: runnerInstanceId },
+      event: { ...questionEvent, eventType: "runtime_request.created" },
+    });
+    expect(live?.payload.questions[0]?.allowOther).toBe(true);
     await expect(port.appendEvent(questionEvent)).rejects.toThrow(
       "simulated_post_commit_crash",
     );
@@ -1942,24 +1951,45 @@ describe("PaperclipControlPlanePort conformance", () => {
         .select()
         .from(issueThreadInteractions)
         .where(eq(issueThreadInteractions.issueId, issueId)),
-    ).resolves.toEqual([]);
+    ).resolves.toMatchObject([{ id: live!.id, status: "pending" }]);
 
-    await expect(port.appendEvent(questionEvent)).resolves.toMatchObject({
-      disposition: "duplicate",
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(port.appendEvent(questionEvent)).resolves.toMatchObject({
+        disposition: "duplicate",
+      });
+    }
+    const cards = await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, issueId));
+    const pending = cards.filter(card => card.status === "pending");
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      kind: "ask_user_questions",
+      idempotencyKey: `runtime-input-durable:v1:${runId}:runtime-question-recovery-request`,
+      sourceRunId: runId,
+      continuationPolicy: "wake_assignee",
+      effectiveResolverPolicy: "human_only",
+      payload: { questions: live!.payload.questions },
     });
-    await expect(
-      db
-        .select()
-        .from(issueThreadInteractions)
-        .where(eq(issueThreadInteractions.issueId, issueId)),
-    ).resolves.toEqual([
-      expect.objectContaining({
-        kind: "ask_user_questions",
-        status: "pending",
-        idempotencyKey: `runtime-input-durable:v1:${runId}:runtime-question-recovery-request`,
-        sourceRunId: runId,
-      }),
-    ]);
+    await expect(issueThreadInteractionService(db).answerQuestions(
+      { id: issueId, companyId: identity.companyId },
+      pending[0]!.id,
+      { answers: [{ questionId: "recovery-option", optionIds: ["fast"] }] },
+      { agentId: identity.agentId, runId },
+    )).rejects.toMatchObject({ status: 403, message: expect.stringContaining("human-only") });
+    const answer = () => issueThreadInteractionService(db).answerQuestions(
+      { id: issueId, companyId: identity.companyId },
+      pending[0]!.id,
+      { answers: [{ questionId: "recovery-option", optionIds: ["safe"] }] },
+      { userId: "board-test" },
+    );
+    await answer();
+    await expect(answer()).rejects.toThrow();
+    await expect(db.select().from(issueQuestionResponseDeliveries)
+      .where(eq(issueQuestionResponseDeliveries.issueId, issueId)))
+      .resolves.toMatchObject([{ interactionId: pending[0]!.id, status: "pending" }]);
+    await expect(db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.id, pending[0]!.id)))
+      .resolves.toMatchObject([{ status: "answered" }]);
   });
 
   it("persists a delayed final answer and replay before resolving the selected task response", async () => {

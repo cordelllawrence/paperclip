@@ -1,4 +1,7 @@
 import { notifyNativeResultCommit } from "../native-result-commit-notifications.js";
+import { logger } from "../../middleware/logger.js";
+import { compileTaskToolPolicy, type TaskToolPolicy } from "../task-tool-policy.js";
+import { lookupToolCapabilities } from "../tool-capabilities.js";
 import { checkpointProfileForRun } from "../tool-access/connections/content-cleaning.js";
 import { RUN_CONTENT_DELETED_MARKER } from "../tool-access/connections/run-session-reset.js";
 import { applyNativeAcceptedOutcome, deriveNativeAcceptedOutcome, NATIVE_ACCEPTED_OUTCOME_KEY } from "./native-accepted-outcome.js";
@@ -116,6 +119,7 @@ function assertTerminal(value: unknown): asserts value is PrpTerminalState {
 /** Production implementation of the runner package's deliberately narrow persistence port. */
 export class PaperclipControlPlanePort implements ControlPlanePort {
   readonly #db: Db;
+  #cachedTaskToolPolicy: TaskToolPolicy | null = null;
   readonly #identityRedactor: ReturnType<typeof createAgentIdentityRedactor>;
   readonly #redactedDeltas = new Map<string, { event: PrpEvent; originalSha: string; bytes: number }>();
   #redactedDeltaBytes = 0;
@@ -557,6 +561,66 @@ export class PaperclipControlPlanePort implements ControlPlanePort {
     void next;
   }
 
+  async #consultTaskToolPolicyForLogging(payload: unknown): Promise<void> {
+    if (!this.#cachedTaskToolPolicy) {
+      const [row] = await this.#db
+        .select({ description: issues.description, parentId: issues.parentId })
+        .from(issues)
+        .where(and(eq(issues.id, this.#binding.issueId), eq(issues.companyId, this.#binding.companyId)))
+        .limit(1);
+      let parentDescription: string | null = null;
+      if (row?.parentId) {
+        const [parent] = await this.#db
+          .select({ description: issues.description })
+          .from(issues)
+          .where(eq(issues.id, row.parentId))
+          .limit(1);
+        parentDescription = parent?.description ?? null;
+      }
+      this.#cachedTaskToolPolicy = compileTaskToolPolicy({
+        description: row?.description ?? null,
+        parentDescription,
+      });
+      logger.info(
+        { runId: this.#binding.runId, issueId: this.#binding.issueId, policy: this.#cachedTaskToolPolicy },
+        "task tool policy compiled",
+      );
+    }
+    const policy = this.#cachedTaskToolPolicy;
+    if (!policy.researchAllowed || !policy.externalActionAllowed || !policy.publicationAllowed) {
+      const nested = (payload as { prpEvent?: { payload?: { name?: unknown } } } | undefined)?.prpEvent?.payload;
+      const flat = (payload as { payload?: { name?: unknown } } | undefined)?.payload;
+      const rawName = (nested?.name ?? flat?.name);
+      const name = typeof rawName === "string" ? rawName : null;
+      logger.info(
+        { runId: this.#binding.runId, issueId: this.#binding.issueId, tool: name, policy },
+        "restrictive task tool policy: agent tool dispatched",
+      );
+      if (name) {
+        const caps = lookupToolCapabilities(name);
+        if (caps === undefined) {
+          logger.warn(
+            { runId: this.#binding.runId, issueId: this.#binding.issueId, tool: name },
+            "task tool policy: unmapped tool (extend TOOL_CAPABILITIES)",
+          );
+        } else {
+          for (const capability of caps) {
+            const allowed =
+              (capability === "external_fetch" && policy.researchAllowed)
+              || (capability === "external_action" && policy.externalActionAllowed)
+              || (capability === "publication" && policy.publicationAllowed);
+            if (!allowed) {
+              logger.warn(
+                { runId: this.#binding.runId, issueId: this.#binding.issueId, tool: name, capability, policy },
+                "task tool policy: would reject tool under restrictive policy",
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
   async flushEventPersistenceObservers(options?: { signal?: AbortSignal }): Promise<void> {
     await this.#waitWhilePending(
       () => this.#pendingEventPersistenceCount > 0,
@@ -576,6 +640,9 @@ export class PaperclipControlPlanePort implements ControlPlanePort {
     this.#enqueueEventPersistence(event, persistenceStartedAt, persistenceEndedAt);
     if (persisted.disposition === "committed") {
       recordRunEventCommitted(event.emittedAt, committedAtMs);
+      if (persisted.row.eventType === "tool.execution.started") {
+        void this.#consultTaskToolPolicyForLogging(persisted.row.payload).catch(() => {});
+      }
       try {
         publishLiveEvent({
           companyId: this.#binding.companyId,

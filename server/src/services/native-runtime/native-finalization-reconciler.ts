@@ -1,3 +1,4 @@
+import { retireClosedLocalRetry } from "./native-closed-retry.js";
 import { sameRunResumeClaimEntry } from "./scheduled-resume-continuation.js";
 import { liveNativeFinalizationReserved } from "./live-native-finalization.js";
 import { appendBoundedRecoveryHistory } from "./native-restart-recovery.js";
@@ -191,7 +192,6 @@ export async function claimNativeSessionResumptions(input: {
         }
         return false;
       }
-      if (!(NATIVE_SESSION_RESUMPTION_ISSUE_STATUSES as readonly string[]).includes(issue.status)) return false;
       const row = { run, coordinator };
       if (
         row.run.runtimeMode !== "native" ||
@@ -209,6 +209,10 @@ export async function claimNativeSessionResumptions(input: {
       )
         return false;
 
+      if (!(NATIVE_SESSION_RESUMPTION_ISSUE_STATUSES as readonly string[]).includes(issue.status)) {
+        await retireClosedLocalRetry(tx as unknown as Db, issue, run, coordinator, now);
+        return false;
+      }
       const agent = await readNativeSessionResumptionAgent(tx as unknown as Db, { issue, run, coordinator });
       if (!agent) return false;
 

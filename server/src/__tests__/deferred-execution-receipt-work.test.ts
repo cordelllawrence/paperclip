@@ -1,3 +1,5 @@
+import { createReleaseIssueExecution } from "../modules/wake-queue/application/use-cases.js";
+import { createPostgresWakeQueueAdapter } from "../modules/wake-queue/adapters/postgres.js";
 import { createServer } from "node:http";
 import { conflict, HttpError } from "../errors.js";
 import { setImmediate as immediate } from "node:timers/promises";
@@ -78,7 +80,7 @@ describe("deferred receipt durable dispatch", () => {
         issueId: f.issue.id, wakeReason: "issue_blockers_resolved", statusDecisionSource: "native_status_decision",
         nativeStatusWakeIntentId: intent.id } },
     }).returning();
-    return { ...f, receipt, blocker };
+    return { ...f, receipt, blocker, intent };
   }
 
   it("starts a deferred children-completed wake left behind when its parent's run blocked the parent (restart chaos t06)", async () => {
@@ -149,6 +151,48 @@ describe("deferred receipt durable dispatch", () => {
       .toMatchObject({ status: "done", executionRunId: null, checkoutRunId: null });
     await quiet();
   });
+  it.each(["done", "cancelled", "claimed", "different task", "wrong sender", "wrong key", "already bound"])(
+    "settles only the paired native intent on deferred cancellation (%s)", async scenario => {
+      const f = await strandedDependency();
+      const key = "native-status:" + randomUUID() + ":retry";
+      await ctx.db.update(issues).set({ executionRunId: f.source.id, status: scenario === "cancelled" ? "cancelled" : "done" })
+        .where(eq(issues.id, f.issue.id));
+      await ctx.db.update(agentWakeupRequests).set({
+        status: scenario === "claimed" ? "claimed" : "coalesced",
+        claimedAt: new Date(), reason: "issue_status_changed", idempotencyKey: key,
+        runId: scenario === "already bound" ? f.source.id : null,
+        payload: { issueId: scenario === "different task" ? randomUUID() : f.issue.id },
+      }).where(eq(agentWakeupRequests.id, f.intent.id));
+      await ctx.db.update(agentWakeupRequests).set({
+        requestedByActorType: scenario === "wrong sender" ? "user" : "system",
+        idempotencyKey: scenario === "wrong key" ? randomUUID() : key,
+        payload: { issueId: f.issue.id, _paperclipWakeContext: { issueId: f.issue.id,
+          nativeStatusWakeIntentId: f.intent.id, wakeReason: "issue_status_changed",
+          statusDecisionSource: "native_status_decision" } },
+      }).where(eq(agentWakeupRequests.id, f.receipt.id));
+      const release = createReleaseIssueExecution({ issueLock: createPostgresWakeQueueAdapter(ctx.db, {
+        resolveResponsibleUserId: async () => null,
+        getRoutineEnv: async () => ({ routineId: null, env: null, responsibleUserId: null }),
+        resolveSessionBeforeForWakeup: async () => null,
+      }), recovery: {
+        escalateStrandedAssignedIssue: async () => { throw new Error("unexpected escalation"); },
+        escalateStrandedRecoveryIssueInPlace: async () => { throw new Error("unexpected escalation"); },
+      } });
+      const replay = () => release({ companyId: f.companyId, runId: f.source.id, now: new Date(), suppressImmediateRecovery: true });
+      await replay();
+      const read = async (id: string) => (await ctx.db.select().from(agentWakeupRequests)
+        .where(eq(agentWakeupRequests.id, id)))[0]!;
+      expect(await read(f.receipt.id)).toMatchObject({ status: "cancelled", finishedAt: expect.any(Date) });
+      const result = await read(f.intent.id);
+      if (["done", "cancelled", "claimed"].includes(scenario)) {
+        expect(result).toMatchObject({ status: "cancelled", finishedAt: expect.any(Date), runId: null });
+      } else {
+        expect(result).toMatchObject({ status: "coalesced", finishedAt: null });
+      }
+      await replay();
+      expect(await read(f.intent.id)).toEqual(result);
+      expect(await ctx.db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.companyId))).toHaveLength(1);
+    });
   it.each(["paused", "cleanup", "cancelled"] as const)("keeps the %s gate when recovering a dependency wake", async gate => {
     const f = await strandedDependency();
     if (gate === "paused") await ctx.db.update(agents).set({ status: "paused" }).where(eq(agents.id, f.agent.id));

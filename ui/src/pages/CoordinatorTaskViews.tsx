@@ -1,7 +1,6 @@
-import { lazy, startTransition, Suspense, useCallback, useEffect, useState } from "react";
+import { startTransition, useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { PageSkeleton } from "@/components/PageSkeleton";
 import { TaskViewsMenu } from "@/components/TaskViewsMenu";
 import { Button } from "@/components/ui/button";
 import { useCompany } from "@/context/CompanyContext";
@@ -11,9 +10,8 @@ import { prefetchInboxMineIssues } from "@/hooks/useInboxMineIssues";
 import { loadTaskListView, taskListViewStorageKey } from "@/lib/task-list-views";
 import { DEFAULT_TASK_VIEW, ORGANIZATION_SCOPED_PARAMS, normalizeTaskViewKey, resolveInitialTaskView, taskView, type TaskViewKey } from "@/lib/task-views";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "@/lib/router";
+import { CoordinatorTasks } from "./CoordinatorTasks";
 import { Inbox } from "./Inbox";
-
-const CoordinatorTasks = lazy(() => import("./CoordinatorTasks").then((module) => ({ default: module.CoordinatorTasks })));
 
 function loadView(key: string, userId: string | null): TaskViewKey {
   try {
@@ -61,11 +59,7 @@ export function CoordinatorTaskViews() {
   }
   const views = <TaskViewsMenu coordinator value={view} onChange={selectView} onPrefetchView={prefetchView} />;
   if (definition.surface === "issues") {
-    return (
-      <Suspense fallback={<PageSkeleton variant="issues-list" />}>
-        <CoordinatorTasks viewControl={views} />
-      </Suspense>
-    );
+    return <CoordinatorTasks viewControl={views} />;
   }
   return <section className="coordinator-task-list" aria-label="Tasks"><Inbox
     tab={definition.inboxTab}

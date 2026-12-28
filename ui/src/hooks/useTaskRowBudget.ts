@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 
-const INITIAL_ROWS = 100;
-const ROW_BATCH = 150;
+// Cover the viewport plus a second screen at compact density. Mount the
+// next batch before the sentinel reaches the visible edge.
+const INITIAL_ROWS = 40;
+const ROW_BATCH = 60;
 const rememberedBudgets = new Map<string, number>();
 
 /** Bound React work across the whole tree. A view/filter change resets the
@@ -41,7 +43,7 @@ export function useTaskRowBudget(rowIds: readonly string[], viewKey: string) {
     }
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) setBudget({ viewKey, key, ids: rowIds, limit: limit + ROW_BATCH });
-    }, { root: root === document.body ? null : root });
+    }, { root: root === document.body ? null : root, rootMargin: "0px 0px 400px" });
     observer.observe(element);
     return () => observer.disconnect();
   }, [hasMore, viewKey, key, limit, rowIds]);

@@ -1,10 +1,10 @@
-import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import {
-  agentWakeupRequests, agents, approvals, companies, documentRevisions, documents, executionWorkspaces, heartbeatRuns, issueApprovals,
-  issueComments, issueRecoveryActions, issueThreadInteractions, issues, nativeRunFinalizations, toolInvocations, type Db,
+  agentWakeupRequests, agents, approvals, companies, documentRevisions, documents, executionWorkspaces, heartbeatRunEvents, heartbeatRuns, issueApprovals,
+  issueComments, issueDocuments, issueRecoveryActions, issueThreadInteractions, issues, nativeRunFinalizations, toolInvocations, type Db,
 } from "@paperclipai/db";
 import {
-  EXECUTION_RECONCILIATION_CAUSES, isUuidLike, readRemoteWorkspaceAuthority, remoteWorkspaceRunReferenceSchema, type ExecutionReconciliation,
+  ISSUE_CONTINUATION_SUMMARY_DOCUMENT_KEY, EXECUTION_RECONCILIATION_CAUSES, isUuidLike, readRemoteWorkspaceAuthority, remoteWorkspaceRunReferenceSchema, type ExecutionReconciliation,
 } from "@paperclipai/shared";
 import { logger } from "../middleware/logger.js";
 import { logActivity } from "./activity-log.js";
@@ -33,6 +33,7 @@ import { RESTART_CLASS_FAILURE_CODES, continuationCauseIsSystemOwned, isLegacyLa
 import {
   FRESH_CONTINUATION_MAX_IDENTICAL_FAILURES, FRESH_CONTINUATION_SCHEMA, consecutiveFreshContinuationCount, freshContinuationResetAt,
   identicalFailureLimitReached, sharedContinuationAttempts,
+  recentRunLevelFailuresForAssignment,
 } from "./recovery/continuation-ledger.js";
 import { isPreDispatchResourceWait } from "./pre-dispatch-execution-evidence.js";
 import { BACKLOG_CONTINUATION_MAX_AGE_MS, FRESH_CONTINUATION_CHECK_KEY, FRESH_CONTINUATION_LIMIT_REACHED_REASON, endedBeforeStartingWorkSql,
@@ -90,6 +91,11 @@ export const FRESH_CONTINUATION_CAUSE = "fresh_continuation" as const;
 export const FRESH_CONTINUATIONS_PER_HOUR = 6;
 /** Hard cap on consecutive non-progressing fresh continuations across hours/cadences. */
 export const FRESH_CONTINUATION_MAX_CONSECUTIVE = 8;
+/**
+ * Count failed runs for the same assignment across all launch paths,
+ * including retries that bypass the fresh-continuation ledger.
+ */
+export const RECOVERY_RUN_BUDGET_PER_ASSIGNMENT = 5;
 export const FRESH_CONTINUATION_WINDOW_MS = 60 * 60_000;
 const PERSON_RECHECK_MS = 60 * 60_000;
 /** Consecutive pending checks (about 12 minutes) before the fallback stops waiting. */
@@ -228,9 +234,52 @@ async function createdObjects(tx: Db, run: typeof heartbeatRuns.$inferSelect): P
   };
 }
 
+// When the source run was killed by a provider-side ContextOverflowError,
+// the continuation should know *why* it was cut off so it can take different
+// action, not retry the same oversized prompt assembly. The failure shape is
+// `resultJson.providerFailure.providerCode === "ContextOverflowError"` with a
+// message of the form "request (N tokens) exceeds the available context size
+// (M tokens)". We parse those numbers to make the nudge concrete.
+export function readContextOverflowFromRun(resultJson: unknown): {
+  provider: string | null; nPromptTokens: number | null; nCtx: number | null;
+} | null {
+  if (!resultJson || typeof resultJson !== "object") return null;
+  const pf = (resultJson as { providerFailure?: unknown }).providerFailure;
+  if (!pf || typeof pf !== "object") return null;
+  const providerCode = (pf as { providerCode?: unknown }).providerCode;
+  if (providerCode !== "ContextOverflowError") return null;
+  const message = (pf as { message?: unknown }).message;
+  const provider = (pf as { provider?: unknown }).provider;
+  let nPromptTokens: number | null = null;
+  let nCtx: number | null = null;
+  if (typeof message === "string") {
+    const m = message.match(/request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)/);
+    if (m) { nPromptTokens = Number(m[1]); nCtx = Number(m[2]); }
+  }
+  return {
+    provider: typeof provider === "string" ? provider : null,
+    nPromptTokens: Number.isFinite(nPromptTokens as number) ? nPromptTokens : null,
+    nCtx: Number.isFinite(nCtx as number) ? nCtx : null,
+  };
+}
+
+function contextOverflowGuidance(
+  overflow: { provider: string | null; nPromptTokens: number | null; nCtx: number | null } | null,
+): string {
+  if (!overflow) return "";
+  const sizing = overflow.nPromptTokens !== null && overflow.nCtx !== null
+    ? ` (prompt grew to ${overflow.nPromptTokens} tokens against a ${overflow.nCtx}-token context window)`
+    : "";
+  return " That previous attempt did not fail for a work reason — it failed because the prompt itself grew past the provider's context window"
+    + sizing
+    + ". The usual cause is tool-output flooding: webfetch returning 10–20 KB of HTML (sign-in walls, paywall bodies, framework boilerplate) that goes straight back into context, and same-URL retries that amplify it. In this fresh run, before any webfetch, write a one-paragraph summary of what you know so far from any prior work products or research notes. Then: fetch sparingly; after each webfetch, immediately extract the 1–3 key facts and work with those, not the raw page; never retry a URL that returned 4xx or a sign-in wall; if a source paywalls or blocks, pick a different source instead of retrying. If all you need is a figure or a quote, say what you looked up and move on — do not re-ingest the page.";
+}
+
 /** The opening context of the continuation. It names no person who must act. */
 export function freshContinuationNote(input: { runId: string; unverified: string[]; workspace: "restored_last_save" | "kept";
-  created?: FreshContinuationCreatedObjects }) {
+  created?: FreshContinuationCreatedObjects;
+  contextOverflow?: { provider: string | null; nPromptTokens: number | null; nCtx: number | null } | null;
+}) {
   const actions = input.unverified.length
     ? `These actions of that run have unverified outcomes: ${input.unverified.join(", ")}. For each one, first check whether it took effect.`
     : "No action of that run is recorded with an unknown outcome; check the task's recent history before repeating any side effect.";
@@ -257,7 +306,8 @@ export function freshContinuationNote(input: { runId: string; unverified: string
       created.documents.length ? `saved documents ${created.documents.join(", ")}` : null,
     ].filter(Boolean).join("; ")}. Do not create or post them again; read them and continue from where they leave off.`
     : "";
-  return `The previous attempt (run ${input.runId}) was cut off before it finished. ${files}${read}${edited}${existing} ${actions} ${guidance}`;
+  const overflow = contextOverflowGuidance(input.contextOverflow ?? null);
+  return `The previous attempt (run ${input.runId}) was cut off before it finished.${overflow} ${files}${read}${edited}${existing} ${actions} ${guidance}`;
 }
 
 const USER_TEXT = "The previous run was cut off. Paperclip continues the task in a fresh run from its last saved work.";
@@ -410,6 +460,24 @@ export function sourceRunPersonOwnedReason(run: Pick<typeof heartbeatRuns.$infer
   return null;
 }
 
+// Count only this run's revisions. Paperclip itself writes a continuation
+// summary even on failed runs. A matching draft is not a terminal disposition.
+async function sourceRunProducedTaskDocument(
+  tx: Db, companyId: string, issueId: string, run: { id: string },
+): Promise<boolean> {
+  const [row] = await tx.select({ id: issueDocuments.id })
+    .from(issueDocuments)
+    .innerJoin(documentRevisions, eq(documentRevisions.documentId, issueDocuments.documentId))
+    .where(and(
+      eq(issueDocuments.companyId, companyId),
+      eq(issueDocuments.issueId, issueId),
+      ne(issueDocuments.key, ISSUE_CONTINUATION_SUMMARY_DOCUMENT_KEY),
+      eq(documentRevisions.companyId, companyId),
+      eq(documentRevisions.createdByRunId, run.id),
+    )).limit(1);
+  return !!row;
+}
+
 export async function ensureFreshContinuation(db: Db, input: Input): Promise<FreshContinuationResult> {
   return db.transaction(tx => continueFreshInTransaction(tx as unknown as Db, input));
 }
@@ -438,6 +506,30 @@ export async function continueFreshInTransaction(tx: Db, input: Input): Promise<
   if (!UNFINISHED_STATUSES.includes(run.status) || !run.finishedAt) return { kind: "not_applicable", reason: "run_not_unfinished" };
   if (!issue.assigneeAgentId || issue.assigneeAgentId !== run.agentId || issue.assigneeUserId
     || ["done", "cancelled"].includes(issue.status)) return { kind: "not_applicable", reason: "task_changed" };
+
+  // A stall is actionable by the operator. A fresh session with the same
+  // limits would just replay the denials. Ignore earlier failed turns after progress.
+  const [lastTurn] = await tx.select({
+    code: sql<string | null>`${heartbeatRunEvents.payload}#>>'{prpEvent,payload,error,code}'`,
+  }).from(heartbeatRunEvents).where(and(
+    eq(heartbeatRunEvents.companyId, companyId), eq(heartbeatRunEvents.runId, run.id),
+    inArray(heartbeatRunEvents.eventType, ["turn.started", "turn.completed", "turn.cancelled", "turn.interrupted", "turn.failed"]),
+  )).orderBy(desc(heartbeatRunEvents.seq)).limit(1);
+  if (lastTurn?.code === "opencode_repeated_exploration_denial") {
+    logger.info({ runId: run.id, issueId: issue.id }, "fresh-continuation suppressed after repeated exploration denial");
+    return { kind: "not_applicable", reason: "opencode_repeated_exploration_denial" };
+  }
+
+  // completion-evidence suppression. If the source run produced
+  // or updated a task document, do not loop over already-done work. The
+  // issue stays `in_progress`; the parent or an operator decides next.
+  if (await sourceRunProducedTaskDocument(tx, companyId, issue.id, run)) {
+    logger.info(
+      { runId: run.id, issueId: issue.id, companyId },
+      "fresh-continuation suppressed: completion_evidence_present",
+    );
+    return { kind: "not_applicable", reason: "completion_evidence_present" };
+  }
 
   const holds = await tx.select().from(issueRecoveryActions).where(and(eq(issueRecoveryActions.companyId, companyId),
     eq(issueRecoveryActions.sourceIssueId, issue.id),
@@ -606,6 +698,19 @@ export async function continueFreshInTransaction(tx: Db, input: Input): Promise<
     );
     return { kind: "person_owned", reason: FRESH_CONTINUATION_LIMIT_REACHED_REASON };
   }
+  // secondary cap on actual failed heartbeat_runs rows, catching
+  // spawn paths that don't hit the fresh-continuation ledger. Tighter than
+  // the consecutive-continuation cap above so runaway cases hold earlier.
+  const runFailures = await recentRunLevelFailuresForAssignment(
+    tx, companyId, issue.id, run.agentId, RECOVERY_RUN_BUDGET_PER_ASSIGNMENT,
+  );
+  if (runFailures >= RECOVERY_RUN_BUDGET_PER_ASSIGNMENT) {
+    logger.warn(
+      { runId: run.id, issueId: issue.id, agentId: run.agentId, runFailures, limit: RECOVERY_RUN_BUDGET_PER_ASSIGNMENT },
+      "Fresh continuation stopped: run-level recovery budget exhausted for this assignment",
+    );
+    return { kind: "person_owned", reason: "recovery_budget_exhausted" };
+  }
   const attempts = await sharedContinuationAttempts(tx, companyId, issue.id, now);
   if (attempts.length >= FRESH_CONTINUATIONS_PER_HOUR) {
     return { kind: "backoff", retryAt: new Date(attempts[0]!.getTime() + FRESH_CONTINUATION_WINDOW_MS) };
@@ -657,7 +762,8 @@ export async function continueFreshInTransaction(tx: Db, input: Input): Promise<
   const unverified = [...new Set([...await unverifiedActions(tx, run),
     ...(Array.isArray(unconfirmed) ? unconfirmed.filter((name): name is string => typeof name === "string") : [])])].slice(0, 20);
   const created = await createdObjects(tx, run);
-  const note = freshContinuationNote({ runId: run.id, unverified, created,
+  const contextOverflow = readContextOverflowFromRun(run.resultJson);
+  const note = freshContinuationNote({ runId: run.id, unverified, created, contextOverflow,
     workspace: isolation === "writer_ended" ? "kept" : "restored_last_save" });
   const decision: ExecutionReconciliation & { providerStopProof: "writer_ended" | "isolated" } = { runId: run.id, providerStopped: true,
     // Only a proven end is a stop. `isolated` means exactly: the old run's agent

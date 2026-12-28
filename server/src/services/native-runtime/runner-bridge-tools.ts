@@ -29,8 +29,16 @@ const taskBatchExample = `return Promise.all(args.ids.map(async taskId => {
 const specs = [
   ["get_identity", "Read your agent identity, responsible person, permissions and currently available tools.", z.object({}).strict(), "read"],
   ["list_people", "List active company people and their IDs for human assignment; roles identify the owner.", z.object({ after: z.string().optional(), limit: z.number().int().min(1).max(100).default(50) }).strict(), "read"],
-  ["get_task", `Read another task through normal task permissions. Requires an explicit taskId UUID; use get_task_context with {} for the active task. Check ok and data before reading fields. Large successes can return artifact and preview instead of data. Use call_api on the asset content with responseText for full details. Code Mode batch example with args.ids:
-${taskBatchExample}`, z.object({ taskId: explicitTaskId("get_task_context with {}") }).strict(), "read"],
+  ["find_resources", "Find visible task documents in this project by literal title/key fragment, or match=key for an exact key. Documents live in Paperclip, not workspace files. Read using read_document (current task) or read_task_document (other task). Missing visibility is not proof of absence. Never assume approval.", z.object({
+    query: z.string().trim().min(1).max(120).regex(/^[^\u0000]+$/),
+    match: z.enum(["key","contains"]).optional(),
+    scope: z.enum(["task","project"]).optional(),
+    after: z.uuid().optional(),
+  }).strict(), "read"],
+  ["get_task", "Read an authorized task and its document keys. For a known ticket use identifier directly instead of searching. Pass exactly one of identifier or taskId. For your active task use get_task_context.", z.object({
+    identifier: z.string().trim().max(80).regex(/^[A-Za-z][A-Za-z0-9_]*-[1-9][0-9]*$/).optional(),
+    taskId: explicitTaskId("get_task_context with {}").optional(),
+  }).strict(), "read"],
   ["comment_on_task", "Post an attributed comment on an authorized task, without reopening or interrupting it. Use it to give an existing task's assignee a new or changed requirement, rather than creating a duplicate task or editing that task's workspace files, and set resume: true for such a requirement. If the assignee is running on that task now, the comment does not reach the run in progress: Paperclip saves it in the task's queue and delivers it at the start of the assignee's next turn on that task. With resume: true that delivery still happens if the assignee completes the task first; without it, a comment on finished work is only a note. Report a queued requirement as saved for the next turn, not as already applied. Requires an explicit taskId UUID; use report_progress with body and idempotencyKey for the active task.", z.object({ taskId: explicitTaskId("report_progress with body and idempotencyKey"), body: z.string().trim().min(1).max(20000), resume: z.boolean().optional() }).strict(), "mutation"],
   ["list_task_documents", "List documents on an authorized task. Requires an explicit taskId UUID; use list_documents with {} for the active task.", z.object({ taskId: explicitTaskId("list_documents with {}") }).strict(), "read"],
   ["read_task_document", "Read a document on an authorized task. Requires an explicit taskId UUID; use read_document with {key} for the active task.", z.object({ taskId: explicitTaskId("read_document with {key}"), key: documentKey }).strict(), "read"],
@@ -54,9 +62,9 @@ export const RUNNER_BRIDGE_SCHEMAS = new Map<string, z.ZodType>(specs.map(([name
 // initial command nor its controller. File tools remain available on macOS.
 export function workspaceCommandSandboxAvailable() { return process.platform === "linux" && existsSync("/usr/bin/bwrap"); }
 export function runnerBridgeDefinitions(options: { workspace: boolean; skills: boolean; api: boolean; mode: string }) {
-  return specs.filter(([name]) => (!name.startsWith("workspace_") || options.workspace) && (name !== "workspace_run" || workspaceCommandSandboxAvailable())
+  return specs.filter(([name]) => (name !== "find_resources" || options.mode === "standard") && (!name.startsWith("workspace_") || options.workspace) && (name !== "workspace_run" || workspaceCommandSandboxAvailable())
     && (!["workspace_run", "workspace_write", "comment_on_task", "write_task_document"].includes(name) || options.mode === "standard")
-    && (!name.includes("assigned_skill") || options.skills) && (!["get_task", "comment_on_task", "list_task_documents", "read_task_document", "write_task_document", "save_api_response"].includes(name) || options.api))
+    && (!name.includes("assigned_skill") || options.skills) && (!["find_resources", "get_task", "comment_on_task", "list_task_documents", "read_task_document", "write_task_document", "save_api_response"].includes(name) || options.api))
     .map(([name, description, schema]) => ({ name, description, inputSchema: z.toJSONSchema(schema) }));
 }
 const digest = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");

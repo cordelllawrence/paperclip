@@ -63,6 +63,76 @@ function toValidDate(value: unknown): Date | null {
 }
 
 /**
+ * counts ACTUAL failed heartbeat_runs rows for an issue+agent pair
+ * since the most recent progress or explicit human intervention. This is a
+ * secondary cap that catches runs spawned through paths that don't hit the
+ * fresh-continuation ledger (initial admission, retryOfRunId chain from
+ * execution-recovery-resolution, restart lane). Same progress markers as
+ * `consecutiveFreshContinuationCount` so the two caps reset together.
+ * Bounded by `limit` for O(1) on long-lived issues.
+ */
+export async function recentRunLevelFailuresForAssignment(
+  db: Db,
+  companyId: string,
+  issueId: string,
+  agentId: string,
+  limit: number,
+): Promise<number> {
+  if (limit <= 0) return 0;
+  const runForIssue = or(
+    eq(heartbeatRuns.nativeIssueId, issueId),
+    eq(heartbeatRuns.issueId, issueId),
+    sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`,
+  );
+  const [[succeededRun], [humanComment], [humanWake], [humanRetryRun]] = await Promise.all([
+    db.select({ at: sql<Date | string | null>`max(${heartbeatRuns.finishedAt})` }).from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, companyId),
+      runForIssue,
+      eq(heartbeatRuns.status, "succeeded"),
+      isNotNull(heartbeatRuns.finishedAt),
+    )),
+    db.select({ at: sql<Date | string | null>`max(greatest(${issueComments.createdAt}, ${issueComments.updatedAt}))` }).from(issueComments).where(and(
+      eq(issueComments.companyId, companyId),
+      eq(issueComments.issueId, issueId),
+      eq(issueComments.authorType, "user"),
+      isNull(issueComments.deletedAt),
+    )),
+    db.select({ at: sql<Date | string | null>`max(${agentWakeupRequests.requestedAt})` }).from(agentWakeupRequests).where(and(
+      eq(agentWakeupRequests.companyId, companyId),
+      eq(agentWakeupRequests.requestedByActorType, "user"),
+      ne(agentWakeupRequests.status, "cancelled"),
+      sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+    )),
+    db.select({ at: sql<Date | string | null>`max(${heartbeatRuns.createdAt})` }).from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, companyId),
+      runForIssue,
+      or(
+        sql`${heartbeatRuns.contextSnapshot}->>'wakeReason' = 'task_retry'`,
+        sql`coalesce(${heartbeatRuns.contextSnapshot} ? 'explicitUserContinuation', false)`,
+      ),
+    )),
+  ]);
+  let lastResetMs: number | null = null;
+  for (const raw of [succeededRun?.at, humanComment?.at, humanWake?.at, humanRetryRun?.at]) {
+    const parsed = toValidDate(raw);
+    if (parsed && (lastResetMs === null || parsed.getTime() > lastResetMs)) {
+      lastResetMs = parsed.getTime();
+    }
+  }
+  const rows = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
+    eq(heartbeatRuns.companyId, companyId),
+    runForIssue,
+    eq(heartbeatRuns.agentId, agentId),
+    inArray(heartbeatRuns.status, ["failed", "timed_out", "interrupted"]),
+    isNotNull(heartbeatRuns.finishedAt),
+    lastResetMs !== null
+      ? gte(heartbeatRuns.finishedAt, new Date(lastResetMs))
+      : undefined,
+  )).limit(limit);
+  return rows.length;
+}
+
+/**
  * The most recent real progress or explicit human intervention on an issue (a
  * succeeded run, a user comment, or a user-initiated retry/wakeup), in epoch
  * milliseconds. Fresh continuations recorded before it no longer count toward

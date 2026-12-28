@@ -1,0 +1,2 @@
+ALTER TABLE "company_decision_models" ADD COLUMN IF NOT EXISTS "local_chat_mode" text DEFAULT 'disabled' NOT NULL;--> statement-breakpoint
+ALTER TABLE "company_decision_models" ADD COLUMN IF NOT EXISTS "local_advice_mode" text DEFAULT 'disabled' NOT NULL;

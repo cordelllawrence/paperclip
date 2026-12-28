@@ -1,3 +1,4 @@
+import { DocumentDelivery, documentTarget } from "./document-delivery.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
@@ -33,6 +34,12 @@ export interface OpenCodeMcpCall {
 }
 
 export interface OpenCodeMcpBridgeOptions {
+  /** Restrict both discovery and invocation to supplied task operations. */
+  internalOnly?: boolean;
+  /** Scope controller dispatch without changing JSON-RPC replay or cancellation IDs. */
+  scopeCallIds?: boolean;
+  compactToolOutput?: boolean;
+  explorationLimit?: number;
   tools?: readonly Readonly<Record<string, unknown>>[];
   /** False when `tools` is the complete catalog and a missing completion tool must not be added. Defaults to true. */
   addCompletionTools?: boolean;
@@ -52,6 +59,7 @@ export interface OpenCodeMcpBridgeOptions {
 }
 
 export interface OpenCodeMcpBridge {
+  hasUnresolvedDocumentEdit(): boolean;
   url: string;
   secret: string;
   close(): Promise<void>;
@@ -96,30 +104,74 @@ export function canonicalOpenCodeMcpToolName(name: string): string {
   return trimmed;
 }
 
+const taskOperations = new Set([
+  "find_resources", "search_tasks", "get_task_context", "get_task", "get_identity",
+  "get_agent", "list_agents", "read_current_wake_comments", "get_task_history",
+  "list_documents", "list_task_documents", "read_document", "read_task_document",
+  "list_document_revisions", "read_tool_result", "write_document", "write_task_document",
+  "report_progress", "comment_on_task", "create_task", "create_coordinated_tasks",
+  "set_dependencies", "set_task_monitor", "request_human_input", "answer_consultation",
+  "resolve_review", "finish", "block", PRP_COMPLETION_TOOL_NAME, PRP_BLOCK_TOOL_NAME,
+]);
+
+const boundedTaskReads = new Set([
+  "find_resources", "read_tool_result", "list_task_documents", "get_task",
+  "read_task_document", "read_document",
+]);
+const coordinationTools = new Set([
+  "write_document", "write_task_document", "set_dependencies", "set_task_monitor",
+  "request_human_input", "answer_consultation", "resolve_review",
+  PRP_COMPLETION_TOOL_NAME, PRP_BLOCK_TOOL_NAME,
+]);
+
 export async function startOpenCodeMcpBridge(
   options: OpenCodeMcpBridgeOptions,
 ): Promise<OpenCodeMcpBridge> {
   const secret = options.secret ?? randomBytes(32).toString("base64url");
-  const tools = normalizeTools(options.tools ?? [], options.addCompletionTools ?? true);
-  const privateTools = normalizeTools(options.privateTools ?? [], false);
+  const dispatchPrefix = options.scopeCallIds ? randomBytes(16).toString("hex") + ":" : "";
+  const offered = normalizeTools(options.tools ?? [], options.addCompletionTools ?? true);
+  const tools = options.internalOnly ? offered.filter(tool => taskOperations.has(tool.name)) : offered;
+  const privateTools = options.internalOnly ? [] : normalizeTools(options.privateTools ?? [], false);
   const admittedTools = [...tools, ...privateTools.filter((candidate) => !tools.some((tool) => tool.name === candidate.name))];
+  const documents = new DocumentDelivery();
+  if (options.compactToolOutput) {
+    for (const tool of admittedTools) documents.enable(tool.name, tool.inputSchema);
+  }
   const validators = compileValidators(admittedTools);
   const servedTools = tools.map((tool) => {
     const inputSchema = advertisedRunnerToolInputSchema(tool.name, tool.inputSchema);
     return inputSchema === tool.inputSchema ? tool : { ...tool, inputSchema };
   });
-  // OpenCode resolves model calls before HTTP dispatch. Keep the original
-  // spelling for resumed sessions and expose the name used in tool guidance.
+  // OpenCode adds the MCP server name. Advertise short names only when
+  // unambiguous. Keep authority, diagnostics and resumed calls canonical.
   const aliases = new Map<string, string>();
   if (options.advertiseAssignedToolAliases) {
-    for (const alias of ["search_assigned_tools", "call_assigned_tool"]) {
+    for (const alias of ["search_assigned_tools", "call_assigned_tool", "finish", "block"]) {
       const target = servedTools.find(tool => tool.name === `paperclip_${alias}`);
       if (!target || admittedTools.some(tool => openCodeRegistryName(tool.name) === alias)) continue;
       aliases.set(alias, target.name);
-      servedTools.push({ ...target, name: alias });
+
     }
   }
+  const advertisedTools = servedTools.map(tool => {
+    const alias = tool.name.slice("paperclip_".length);
+    return aliases.get(alias) === tool.name ? { ...tool, name: alias } : tool;
+  });
   const rejections = new RepeatedToolInputRejectionGuard();
+  // Count per bridge. Cached replays do not consume exploration budget.
+  const exits = new Set(["create_task", "reassign_task", "handoff_case", "comment_on_task",
+    "register_deliverable", "report_progress"]);
+  let explored = 0;
+  let capped = 0;
+  let taskReads = 0;
+  function capError(tool: string): string | undefined {
+    if (!options.explorationLimit || coordinationTools.has(tool)) return;
+    if (boundedTaskReads.has(tool) && ++taskReads <= 8) return;
+    if (capped >= 3) return "Exploration ended. Do not retry reads. Save completed work with paperclip_write_document, then paperclip_finish, or paperclip_block if incomplete.";
+    if (exits.has(tool) || ++explored <= options.explorationLimit) return;
+    capped++;
+    return "Exploration limit reached. Do not repeat this lookup. Save completed work, delegate, finish, or call paperclip_block with the blocker.";
+  }
   const finishSchema = servedTools.find(tool => tool.name === PRP_COMPLETION_TOOL_NAME)?.inputSchema;
   const finishSchemaSha256 = finishSchema && options.onDiagnostic
     ? createHash("sha256").update(JSON.stringify(finishSchema)).digest("hex") : undefined;
@@ -192,8 +244,11 @@ export async function startOpenCodeMcpBridge(
       delivery,
       diagnoseToolDelivery,
       secret,
-      tools: servedTools,
+      dispatchPrefix,
+      tools: advertisedTools,
       aliases,
+      documents, compact: !!options.compactToolOutput,
+      capError,
       admittedTools,
       validators,
       rejections,
@@ -223,6 +278,7 @@ export async function startOpenCodeMcpBridge(
   }
   diagnoseFinishInput();
   return {
+    hasUnresolvedDocumentEdit: () => documents.unresolved(),
     url: `http://127.0.0.1:${address.port}/mcp`,
     secret,
     close: async () => {
@@ -293,6 +349,7 @@ async function handleRequest(
   request: IncomingMessage,
   response: ServerResponse,
   context: {
+    dispatchPrefix: string;
     delivery: ToolDelivery;
     diagnoseToolDelivery: (callId: string, delivery: ToolDelivery, outcome: ToolDeliveryOutcome, written: boolean, input?: ToolDeliveryInput) => void;
     secret: string;
@@ -300,6 +357,9 @@ async function handleRequest(
     admittedTools: OpenCodeMcpToolDefinition[];
     aliases: ReadonlyMap<string, string>;
     validators: Map<string, ValidateFunction>;
+    documents: DocumentDelivery;
+    compact: boolean;
+    capError: (tool: string) => string | undefined;
     rejections: RepeatedToolInputRejectionGuard;
     calls: Map<string, { fingerprint: string; promise: Promise<unknown>; waiting: Set<ServerResponse> }>;
     controllers: Map<string, AbortController>;
@@ -407,7 +467,9 @@ async function handleRequest(
     writeRpc(response, id, { isError: true, content: [{ type: "text", text: "Unsupported tool." }] });
     return;
   }
-  const received = params.arguments ?? {};
+  const received = (tool === "write_document" || tool === "write_task_document") &&
+    isRecord(params.arguments) && (params.arguments.baseRevisionId === "" || params.arguments.baseRevisionId === "null" || params.arguments.baseRevisionId === "None")
+    ? { ...params.arguments, baseRevisionId: null } : params.arguments ?? {};
   const declaredSchema = context.admittedTools.find(entry => entry.name === tool)?.inputSchema.properties;
   const declaredArguments = isRecord(declaredSchema) ? declaredSchema : {};
   const receivedNames = isRecord(received) ? Object.keys(received) : null;
@@ -421,8 +483,17 @@ async function handleRequest(
   const { args, schemaValid } = admitted;
   // The completion tool's yielded-only continuation rule is not part of its
   // advertised schema; some hosts hide a root conditional's arguments.
-  const variantError = schemaValid && tool === PRP_COMPLETION_TOOL_NAME ? toolInputVariantError(tool, args) : null;
+  const disposition = tool === PRP_COMPLETION_TOOL_NAME && isRecord(received) ? received.reportedWorkDisposition : null;
+  const variantError = disposition === "blocked" ? "Use paperclip_block to report blocked work."
+    : disposition === "done" && !context.calls.has(callId) && context.documents.unresolved()
+    ? "A document edit failed or is pending. Read the latest revision and retry with latestRevisionId as baseRevisionId, or use paperclip_block."
+    : (tool === "write_document" || tool === "write_task_document") &&
+    isRecord(received) && received.baseRevisionId != null &&
+    (typeof received.baseRevisionId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(received.baseRevisionId))
+    ? "baseRevisionId must be null for creation or the latest revision UUID for edits."
+    : schemaValid && tool === PRP_COMPLETION_TOOL_NAME ? toolInputVariantError(tool, args) : null;
   if (!schemaValid || variantError !== null) {
+    context.documents.rejected(tool, received);
     if (tool === PRP_COMPLETION_TOOL_NAME) {
       const errors = schemaValid ? [] : validator?.errors ?? [];
       const validationCategory = variantError !== null || errors.some(error => error.instancePath === "/continuation" || error.instancePath.startsWith("/continuation/"))
@@ -446,13 +517,22 @@ async function handleRequest(
     writeRpc(response, id, { isError: true, content: [{ type: "text", text: "Duplicate call identity conflict." }] });
     return;
   }
+  const error = existing ? undefined : context.capError(tool);
+  if (error) {
+    outcome = "error";
+    try { context.onRejectedCall?.({ tool, callId, arguments: args }, error); } catch {}
+    writeRpc(response, id, { isError: true, content: [{ type: "text", text: error }] });
+    return;
+  }
   const controller = existing === undefined ? new AbortController() : undefined;
-  const execution = existing?.promise ?? withCancellationAndTimeout(
-    context.handler({ tool, callId, arguments: structuredClone(args), signal: controller!.signal }),
+  let execution = existing?.promise ?? withCancellationAndTimeout(
+    context.handler({ tool, callId: context.dispatchPrefix + callId, arguments: context.documents.strip(tool, args), signal: controller!.signal }),
     controller!,
     context.privateToolNames.has(tool) ? context.privateToolTimeoutMs : context.timeoutMs,
   );
   if (!existing) {
+    const target = documentTarget(tool, args);
+    if (target) execution = context.documents.observe(target, execution);
     if (admitted.coercedPaths) context.diagnoseInputCoercion(tool, callId, admitted.coercedPaths);
     if (context.calls.size >= 2_048) context.calls.delete(context.calls.keys().next().value!);
     context.calls.set(callId, { fingerprint, promise: execution, waiting: new Set() });
@@ -475,7 +555,8 @@ async function handleRequest(
   try {
     const result = await execution;
     const stopped = result instanceof OpenCodeStoppedToolResult ? result : null;
-    const text = safeJson(stopped ? stopped.content : result);
+    const raw = safeJson(stopped ? stopped.content : result);
+    const text = context.compact && !stopped ? context.documents.format(tool, args, raw) : raw;
     outcome = "result";
     writeRpc(response, id, {
       content: [{ type: "text", text }],

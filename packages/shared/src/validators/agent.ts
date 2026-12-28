@@ -52,7 +52,41 @@ export const restoreAgentInstructionSchema = z.object({
 
 export type UpsertAgentInstructionsFile = z.infer<typeof upsertAgentInstructionsFileSchema>;
 
+const modelName = z.string().min(1).max(256).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/+-]*$/);
+const effort = z.enum(["low", "medium", "high", "off"]);
+const openCodeModelProfileSchema = z.object({
+  baseUrl: z.string().max(2048).refine(value => {
+    try {
+      const url = new URL(value);
+      return /^https?:$/.test(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
+    } catch { return false; }
+  }, "Expected an HTTP(S) endpoint without credentials, query or fragment"),
+  model: modelName,
+  alias: modelName.optional(),
+  reasoning: z.object({
+    default: effort,
+    delegation: effort.optional(),
+    accepted: effort.optional(),
+    compactAcceptedDocument: z.boolean().optional(),
+  }).strict().optional(),
+  limit: z.object({
+    context: z.number().int().min(1024).max(100_000_000),
+    output: z.number().int().min(256),
+    input: z.number().int().positive().optional(),
+  }).strict().refine(v => (v.input ?? 0) + v.output <= v.context, "Input plus output exceeds context").optional(),
+  compactToolOutput: z.boolean().optional(),
+  compactGreetings: z.boolean().optional(),
+  compactHistory: z.boolean().optional(),
+  compactDocumentTasks: z.boolean().optional(),
+}).strict();
+
 const adapterConfigSchema = z.record(z.string(), z.unknown()).superRefine((value, ctx) => {
+  const profile = openCodeModelProfileSchema.nullish().safeParse(value.openCodeModelProfile);
+  if (!profile.success) {
+    for (const issue of profile.error.issues) ctx.addIssue({
+      code: z.ZodIssueCode.custom, message: issue.message, path: ["openCodeModelProfile", ...issue.path],
+    });
+  }
   const envValue = value.env;
   if (envValue === undefined) return;
   const parsed = envConfigSchema.safeParse(envValue);

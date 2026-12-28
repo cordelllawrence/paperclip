@@ -37,6 +37,34 @@ describe("agent lifecycle commands", () => {
     vi.restoreAllMocks();
   });
 
+  it("reads, sets and clears only the local model profile", async () => {
+    const profile = { baseUrl: "http://example.test/v1", model: "team/model", reasoning: { default: "medium" }, limit: { context: 8192, output: 1024 } };
+    const send = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({
+      id: AGENT_ID, adapterConfig: { openCodeModelProfile: profile, env: { KEY: "private-value" } },
+    })));
+    vi.stubGlobal("fetch", send);
+    const args = ["agent", "model-profile", AGENT_ID, "--json"];
+    await run(args);
+    await run([...args, "--set", JSON.stringify(profile)]);
+    await run([...args, "--clear"]);
+    expect(send.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual(["GET", "PATCH", "PATCH"]);
+    expect(JSON.parse(send.mock.calls[1][1].body)).toEqual({ adapterConfig: { openCodeModelProfile: profile } });
+    expect(JSON.parse(send.mock.calls[2][1].body)).toEqual({ adapterConfig: { openCodeModelProfile: null } });
+    expect(JSON.stringify(vi.mocked(console.log).mock.calls)).not.toContain("private-value");
+  });
+
+  it("rejects invalid profile limits before sending", async () => {
+    const send = vi.fn();
+    vi.stubGlobal("fetch", send);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(process, "exit").mockImplementation((() => { throw new Error("exit"); }) as typeof process.exit);
+    for (const extra of [{ limit: { context: 8192, output: 4096, input: 8192 } }, { baseUrl: "http://user:pass@host/v1" }, { alias: " " }, { unknown: true }, { reasoning: { default: "guess" } }]) {
+      const value = { baseUrl: "http://example.test/v1", model: "team/model", ...extra };
+      await expect(run(["agent", "model-profile", AGENT_ID, "--set", JSON.stringify(value)])).rejects.toThrow("exit");
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("wraps agent lifecycle and state endpoints", async () => {
     const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse()));
     vi.stubGlobal("fetch", fetchMock);

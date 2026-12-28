@@ -2446,6 +2446,19 @@ export async function finalizeNativeRun(input: {
         await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
         continue;
       }
+      // Replaying the same assessment cannot create missing evidence.
+      const code = record(record(error).details).code;
+      if (typeof code === "string" && [
+        "completion_missing_document", "completion_document_by_other_agent",
+        "completion_missing_manager_consultation",
+      ].includes(code)) {
+        return recordRetryableFailure({
+          db: input.db, run, coordinator, failureCode: code, permanent: true,
+          message: error instanceof Error ? error.message : String(error),
+          nextAction: "Review the missing completion evidence and request a corrected run.",
+          projectRunStatus: input.projectRunStatus,
+        });
+      }
       return recordRetryableFailure({
         db: input.db,
         run,

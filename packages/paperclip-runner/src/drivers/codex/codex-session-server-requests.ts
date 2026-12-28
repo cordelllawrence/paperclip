@@ -241,7 +241,7 @@ async function handleServerRequestBody(
       return {
         success: true,
         contentItems: [
-          { type: "inputText", text: feedback },
+          { type: "inputText", text: admission === "identical" ? prpSemanticResultConflictMessage(state.result) : feedback },
         ],
       };
     }

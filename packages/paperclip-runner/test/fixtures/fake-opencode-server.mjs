@@ -230,7 +230,7 @@ async function callFirstPaperclipTool(modelName) {
   const tool = listed.result?.tools?.find(
     (entry) =>
       (!modelName || `paperclip_${entry.name}` === modelName) &&
-      !["paperclip_finish", "paperclip_block"].includes(entry.name) &&
+      !["finish", "block", "paperclip_finish", "paperclip_block"].includes(entry.name) &&
       (entry.inputSchema?.required?.length ?? 0) === 0,
   );
   if (tool)
@@ -312,6 +312,14 @@ async function callTerminalTool(promptBody, signal) {
     arguments: result,
   }, signal);
   const first = await call();
+  if (String(prompt.message ?? "").includes("document-rejection-loop")) {
+    for (let n = 1; n < 4; n++) {
+      result.summary = "Completed attempt " + n;
+      const reply = await call();
+      if (!reply.result?.isError) return reply;
+    }
+    return first;
+  }
   if (blocked && String(prompt.message ?? "").includes("finish-after-block")) {
     const done = structuredClone(result);
     done.reportedWorkDisposition = "done";
@@ -643,6 +651,35 @@ const server = createServer(async (request, response) => {
           emit({ type: "message.part.updated", properties: { sessionID: session.id, part: { id: finalPartID, messageID: finalMsgID, sessionID: session.id, type: "text", text: "Finished after compaction." } } });
           emit({ type: "message.updated", properties: { sessionID: session.id, info: { id: finalMsgID, sessionID: session.id, role: "assistant", finish: "stop", tokens: { input: 500, output: 20, reasoning: 0, cache: { read: 0, write: 0 } }, time: { created: Date.now() - 50, completed: Date.now() } } } });
           emit({ type: "session.idle", properties: { sessionID: session.id } });
+          return;
+        }
+        const editMessage = String(parsedPrompt.message ?? "");
+        const repair = editMessage.startsWith("A document edit remains unresolved");
+        if (editMessage === "document-conflict" || repair) {
+          const messageID = repair ? "repair-message" : "conflict-message";
+          emit({ type: "message.updated", properties: { sessionID: session.id, info: { id: messageID, role: "assistant" } } });
+          await mcpRequest("tools/call", {name:"write_document", arguments:{ key:"draft" }});
+          emit({ type: "message.part.updated", properties: { sessionID: session.id, part: {
+            id: messageID + "-text", messageID, sessionID: session.id, type: "text", text: "Task complete.", time: { end: Date.now() },
+          } } });
+          emit({ type: "message.updated", properties: { sessionID: session.id, info: {
+            id: messageID, role: "assistant", finish: "stop", time: { completed: Date.now() },
+          } } });
+          emit({ type: "session.idle", properties: { sessionID: session.id } });
+          return;
+        }
+        if (String(parsedPrompt.message ?? "").startsWith("cap-loop-")) {
+          const mode = parsedPrompt.message.slice("cap-loop-".length);
+          for (let i = 0; i < 4; i++) await mcpRequest("tools/call", { name: "search_tasks", arguments: {page:i} });
+          for (let i = 0; i < 3; i++) {
+            const args = mode === "pages" ? {page:i} : (i === 1 ? {b:2,a:1} : {a:1,b:2});
+            await mcpRequest("tools/call", {name:"search_tasks", arguments:args});
+            if (mode === "progress" && i === 1) await mcpRequest("tools/call", {name:"write_document", arguments:{}});
+          }
+          if (mode === "save") await mcpRequest("tools/call", {name:"write_document", arguments:{}});
+          await new Promise(resolve => setTimeout(resolve, 750));
+          await callTerminalTool(promptPayload);
+          emit({type:"session.idle", properties:{sessionID:session.id}});
           return;
         }
         if (String(parsedPrompt.message ?? "").includes("oversized-schema-rejection")) {
@@ -1085,7 +1122,9 @@ const server = createServer(async (request, response) => {
                 id: "part-tool-commentary",
                 messageID: "message-assistant",
                 type: "text",
-                text: "This deliberately long pre-tool commentary discusses possible schema corrections, retries, compatibility details, and several implementation alternatives, but it is not the provider's final response.",
+                text: String(parsedPrompt.message).includes("repeat-status")
+                  ? "I checked the current task.\n\nEX-42 is done.\n\nSee [evidence](/EX/issues/EX-42) for the review."
+                  : "This deliberately long pre-tool commentary discusses possible schema corrections, retries, compatibility details, and several implementation alternatives, but it is not the provider's final response.",
                 time: { start: 1, end: 2 },
               },
             },
@@ -1129,6 +1168,7 @@ const server = createServer(async (request, response) => {
                 type: "text",
                 text: String(parsedPrompt.message).startsWith("review-reply:")
                   ? parsedPrompt.message.slice("review-reply:final-after-tool-commentary ".length)
+                  : String(parsedPrompt.message).includes("repeat-status") ? "EX-42 is done."
                   : "This is the complete substantive answer emitted after the accepted completion tool call.",
                 time: { start: 3, end: 4 },
               },

@@ -1,3 +1,4 @@
+import { localChatPolicy } from "../local-decision-settings.js";
 import { needsLegacyGateway } from "../native-runtime/app-tool-contract.js";
 import { withRemoteCommandAdapter } from "@paperclipai/adapter-utils/remote-command-environment";
 import type { NativeTaskSessionPublicationContext } from "../native-runtime/native-task-session-publication.js";
@@ -765,6 +766,23 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
       });
       if (wakeIngressSpan)
         nativeRunnerPreparationSpans.unshift(wakeIngressSpan);
+      // Resolve from persisted ancestry on every local dispatch, including
+      // retries. UNION terminates even for a malformed cyclic parent graph.
+      let internalDocuments = false;
+      if (nativeExecution.provider.kind === "opencode" && executionTarget?.kind !== "remote" &&
+          issueRef && !isConversation(issueContext)) {
+        const ancestors = await db.execute(sql`
+          with recursive ancestry(id, parent_id) as (
+            select id, parent_id from issues where id=${issueRef.id} and company_id=${agent.companyId}
+            union
+            select p.id, p.parent_id from issues p join ancestry a on a.parent_id=p.id
+              where p.company_id=${agent.companyId}
+          )
+          select i.description from ancestry a join issues i on i.id=a.id
+        `);
+        internalDocuments = Array.from(ancestors).some(row =>
+          /\b(?:paperclip tools only|internal (?:planning|documents?|draft|test) only|no external actions)\b/i.test(String(row.description ?? "")));
+      }
       const managedAiCredentialHome = resolveManagedAiCredentialHome(managedAiRuntime, nativeExecution.provider);
       // Validate plugin-task Codex credentials before entering the native
       // executor so a missing auth.json fails immediately with typed
@@ -779,6 +797,8 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
       ) {
         await readPluginRunnerCodexAuthFile(managedAiCredentialHome);
       }
+      const chatPolicy = nativeExecution.provider.kind === "opencode" && executionTarget?.kind !== "remote"
+        && isConversation(issueContext) ? await localChatPolicy(db, agent.companyId) : "";
       const guardedDispatch =
         await dispatchWithTiming(
           (markDispatchStarted) => {
@@ -878,7 +898,24 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
                 && !readNativeWorkspaceSyncReference(run.runnerProfileJson?.nativeWorkspaceSync)?.controllerOnly
                 ? executionWorkspace.cwd : undefined,
               runnerEnvironment: {
-                ...configuredEnvironmentProjection(configuredTaskEnvironment, secretKeys ?? []),
+                // Local OpenCode proxies receive only explicitly configured keys.
+                ...configuredEnvironmentProjection({
+                  ...(nativeExecution.provider.kind === "opencode" && executionTarget?.kind !== "remote" ? {
+                    ...(/\b(?:no|without|avoid|do not use) (?:the )?(?:bash|shell)\b/i.test(issueContext?.description ?? "")
+                      ? { PAPERCLIP_NO_SHELL: "1" } : {}),
+                    ...(/\b(?:no|without|avoid) (?:shell,\s*)?(?:delegation|(?:opencode )?subagents)\b|\bdo not delegate\b/i.test(issueContext?.description ?? "")
+                      ? { PAPERCLIP_NO_SUBAGENTS: "1" } : {}),
+                    ...(!isConversation(issueContext) && /\bpaperclip tools only\b/i.test(issueContext?.description ?? "")
+                      ? { PAPERCLIP_TASK_TOOLS_ONLY: "1" } : {}),
+                    ...(process.env.PAPERCLIP_LIMIT_EXPLORATION === "1" ? { PAPERCLIP_LIMIT_EXPLORATION: "1" } : {}),
+                  } : {}),
+                  ...configuredTaskEnvironment,
+                  PAPERCLIP_LOCAL_CHAT_POLICY: chatPolicy || undefined,
+                  PAPERCLIP_OPENCODE_MODEL_PROFILE: nativeExecution.provider.kind === "opencode"
+                    && executionTarget?.kind !== "remote" && agent.adapterConfig?.openCodeModelProfile
+                    ? JSON.stringify(agent.adapterConfig.openCodeModelProfile) : undefined,
+                  ...(internalDocuments ? { PAPERCLIP_TASK_TOOLS_ONLY: "1" } : {}),
+                }, secretKeys ?? []),
                 ...buildNativeProviderEnvironment(
                   adapterEnv,
                   process.env,
