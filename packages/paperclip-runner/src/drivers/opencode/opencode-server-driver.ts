@@ -3657,6 +3657,8 @@ async function startRuntime(input: {
   let prepareRuntimeRecorded = false;
   let spawnStartedAt: number | null = null;
   let spawnRecorded = false;
+  const preferTaskQuestions = input.options.environment?.PAPERCLIP_PREFER_TASK_QUESTIONS === "1"
+    && input.options.dynamicTools?.some(tool => tool.name === "request_human_input") === true;
   const sensitiveValues: string[] = [];
   const releaseExecutable = () => {
     if (!launchPrepared) return;
@@ -3680,7 +3682,14 @@ async function startRuntime(input: {
         scopeCallIds: true,
         compactToolOutput: profile?.compactToolOutput,
         explorationLimit: (input.options.environment?.PAPERCLIP_LIMIT_EXPLORATION ?? process.env.PAPERCLIP_LIMIT_EXPLORATION) === "1" ? 4 : undefined,
-        tools: input.options.dynamicTools,
+        tools: preferTaskQuestions ? input.options.dynamicTools?.map(tool =>
+          tool.name === "request_human_input" ? {
+            ...tool,
+            description: [
+              tool.description,
+              "Ask only for missing input or authorization required to finish. Make reversible choices within scope yourself. Once the requested work is saved, finish without asking about optional expansions.",
+            ].filter(Boolean).join(" "),
+          } : tool) : input.options.dynamicTools,
         advertiseAssignedToolAliases: true,
         addCompletionTools: input.options.addCompletionTools,
         handler: input.dispatch,
@@ -3853,7 +3862,7 @@ async function startRuntime(input: {
         },
       },
       tools: {
-        question: true,
+        question: !preferTaskQuestions,
       },
       ...(profile?.compactToolOutput ? {
         tool_output: { max_bytes: 4096, max_lines: 100 },
@@ -3866,7 +3875,7 @@ async function startRuntime(input: {
         "paperclip_*": "allow", "mcp__paperclip__*": "allow",
       } : {
         "*": input.options.permissionMode ?? "allow",
-        question: "allow",
+        question: preferTaskQuestions ? "deny" : "allow",
         ...(input.options.environment?.PAPERCLIP_NO_SHELL === "1" ? { bash: "deny" } : {}),
         ...(input.options.environment?.PAPERCLIP_NO_SUBAGENTS === "1" ? { task: "deny" } : {}),
         "paperclip_*": "allow",

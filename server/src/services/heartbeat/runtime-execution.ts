@@ -910,6 +910,9 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
                     ...(process.env.PAPERCLIP_LIMIT_EXPLORATION === "1" ? { PAPERCLIP_LIMIT_EXPLORATION: "1" } : {}),
                   } : {}),
                   ...configuredTaskEnvironment,
+                  PAPERCLIP_PREFER_TASK_QUESTIONS: nativeExecution.provider.kind === "opencode"
+                    && executionTarget?.kind !== "remote" && issueRef && !isConversation(issueContext)
+                    ? configuredTaskEnvironment.PAPERCLIP_PREFER_TASK_QUESTIONS ?? "1" : undefined,
                   PAPERCLIP_LOCAL_CHAT_POLICY: chatPolicy || undefined,
                   PAPERCLIP_OPENCODE_MODEL_PROFILE: nativeExecution.provider.kind === "opencode"
                     && executionTarget?.kind !== "remote" && agent.adapterConfig?.openCodeModelProfile

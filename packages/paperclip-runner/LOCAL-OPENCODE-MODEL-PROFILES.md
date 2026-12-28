@@ -93,3 +93,16 @@ With compactHistory enabled, a manager resuming the same task after a
 stalled dependency omits earlier assistant reasoning from the provider
 request. The saved session, assistant replies, tool calls and receipts remain
 intact. Leave this option disabled for providers requiring prior reasoning.
+
+## Questions on assigned tasks
+
+On a local OpenCode task, the server prefers Paperclip's request_human_input
+when the tool is available. The runner disables OpenCode's duplicate question
+tool and asks the model to finish once it has saved the requested work.
+The model can still ask a blocking question. Approval requirements still apply.
+
+To restore the built-in question tool, set PAPERCLIP_PREFER_TASK_QUESTIONS
+to the string "0" in the agent environment (adapterConfig.env in an agent
+update). Preserve existing environment entries. Remove the override to use
+the default in a new session. Chat and remote execution keep their existing
+behavior. Without request_human_input the runner keeps its original settings.

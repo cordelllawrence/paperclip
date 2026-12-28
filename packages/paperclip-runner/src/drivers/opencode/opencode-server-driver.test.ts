@@ -1268,6 +1268,28 @@ describe("OpenCodeServerDriver", () => {
     } finally { await session.close({ reason: "test" }); }
   });
 
+  it.each([
+    ["1", true, false],
+    ["0", true, true],
+    ["1", false, true],
+  ] as const)("routes task questions with preference %s and tool present %s", async (preference, available, enabled) => {
+    await chmod(fixture, 0o755);
+    const root = await mkdtemp(join(tmpdir(), "paperclip-task-permissions-"));
+    roots.push(root);
+    const driver = new OpenCodeServerDriver({
+      model: "paperclip/team/model", runtimeDirectory: root, command: fixture,
+      dynamicTools: available ? [{ name: "request_human_input", inputSchema: { type: "object" } }] : [],
+      environment: { PATH: process.env.PATH, ...configuredEnvironmentProjection({ PAPERCLIP_PREFER_TASK_QUESTIONS: preference }),
+        PAPERCLIP_AI_PROVIDER_URL: "https://gateway.example/v1", PAPERCLIP_AI_PROVIDER_KEY: "test" },
+    });
+    const session = await driver.openSession({ runId: "scope", normalizedSessionId: "scope", workingDirectory: root });
+    try {
+      const config = JSON.parse(await readFile(join(root, "scope", "config", "opencode", "opencode.json"), "utf8"));
+      expect(config.tools.question).toBe(enabled);
+      expect(config.permission.question).toBe(enabled ? "allow" : "deny");
+    } finally { await session.close({ reason: "test" }); }
+  });
+
   it("projects a custom connection into the isolated OpenCode config", async () => {
     await chmod(fixture, 0o755);
     const root = await mkdtemp(join(tmpdir(), "paperclip-opencode-routing-"));
