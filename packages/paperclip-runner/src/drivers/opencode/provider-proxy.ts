@@ -1,3 +1,4 @@
+import { narrowUnproductiveLookups } from "./exploration-feedback.js";
 import { guardFinishStream } from "./finish-stream.js";
 import { modelProfile } from "./model-profile.js";
 import { localReasoning } from "./local-reasoning.js";
@@ -633,6 +634,8 @@ export async function startOpenCodeProviderProxy(
         return;
       }
       if (reasoning?.apply(payload)) body = Buffer.from(JSON.stringify(payload), "utf8");
+      if (environment.PAPERCLIP_LIMIT_EXPLORATION === "1" && matched.upstreamSuffix === "/chat/completions"
+        && narrowUnproductiveLookups(payload)) body = Buffer.from(JSON.stringify(payload), "utf8");
       if (route.configurableReasoning && payload.model === model && (profile || policy.mode !== "disabled")) {
         if (profile?.alias) payload.model = profile.alias;
         if (profile?.limit) {
