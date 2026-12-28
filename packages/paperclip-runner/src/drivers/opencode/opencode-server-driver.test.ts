@@ -358,6 +358,7 @@ describe("OpenCodeServerDriver", () => {
         expect(receipts[1].result.isError).toBe(true);
         if (returnFailure) {
           expect(receipts[2].result.content[0].text).toBe(JSON.stringify(failure));
+          expect(receipts[2].result.isError).toBe(true);
           expect(events).toContainEqual(expect.objectContaining({
             eventType: "item.completed",
             payload: expect.objectContaining({ item: expect.objectContaining({ result: failure, is_error: true }) }),

@@ -1975,7 +1975,7 @@ class OpenCodeHarnessSession implements HarnessSession {
         { turnId, itemId: call.callId },
         stopped ? { toolStop: { source: "dispatch", receipt: stopped.receipt } } : { toolStartedAt },
       );
-      return failed ? response.content : response;
+      return response;
     } catch (error) {
       this.#emit(
         "item.completed",

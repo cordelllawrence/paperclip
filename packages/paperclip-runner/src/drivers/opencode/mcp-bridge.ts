@@ -8,7 +8,7 @@ import { toolInputError } from "../tool-input-error.js";
 import { admitToolInput, TOOL_INPUT_COERCION_DIAGNOSTIC_SCHEMA } from "../tool-input-coercion.js";
 import { RepeatedToolInputRejectionGuard } from "../repeated-tool-input-rejection.js";
 import { toolInputVariantError } from "../../contracts/tool-input-variants.js";
-import { OPEN_CODE_STOP_RECEIPT, OpenCodeStoppedToolResult } from "./stopped-tool-result.js";
+import { OPEN_CODE_STOP_RECEIPT, OpenCodeFailedToolResult, OpenCodeStoppedToolResult } from "./stopped-tool-result.js";
 
 import {
   advertisedRunnerToolInputSchema,
@@ -554,6 +554,13 @@ async function handleRequest(
   }
   try {
     const result = await execution;
+    // Trust only the controller's failure marker. Ordinary tool output may
+    // itself describe errors, and stop receipts have separate semantics.
+    if (result instanceof OpenCodeFailedToolResult) {
+      outcome = "error";
+      writeRpc(response, id, { isError: true, content: [{ type: "text", text: safeJson(result.content) }] });
+      return;
+    }
     const stopped = result instanceof OpenCodeStoppedToolResult ? result : null;
     const raw = safeJson(stopped ? stopped.content : result);
     const text = context.compact && !stopped ? context.documents.format(tool, args, raw) : raw;
