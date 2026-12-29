@@ -538,6 +538,7 @@ export async function startOpenCodeProviderProxy(
   secretValues: readonly string[] = [],
   completion?: {
     current: () => { revision: string; criteria: readonly { id: string }[] } | undefined;
+    blocked?: () => boolean;
     onCutoff?: () => void;
   },
 ): Promise<OpenCodeProviderProxy> {
@@ -659,6 +660,16 @@ export async function startOpenCodeProviderProxy(
         }
         if (profile?.compactDocumentTasks) compactTaskRequest(payload);
         if (profile || tools) body = Buffer.from(JSON.stringify(payload), "utf8");
+      }
+      // A blocked task still needs a final explanation. Keep the real tool
+      // receipt in history but omit every tool (including harness built-ins)
+      // from subsequent generation. Never infer acceptance from model text.
+      if (completion?.blocked?.()) {
+        delete payload.tools;
+        delete payload.tool_choice;
+        delete payload.parallel_tool_calls;
+        delete payload.toolConfig;
+        body = Buffer.from(JSON.stringify(payload), "utf8");
       }
       // A retained process may now serve a different assignment. Only annotate
       // the already advertised tool, without changing its schema or authority.

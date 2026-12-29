@@ -112,3 +112,34 @@ describe("OpenCode provider proxy traffic", () => {
     }
   });
 });
+
+it("offers only final text after an accepted blocker and restores tools on the next turn", async () => {
+  const received: unknown[] = [];
+  const upstream = createHttpServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    received.push(JSON.parse(body));
+    res.end("{}");
+  });
+  await new Promise<void>(resolve => upstream.listen(0,"127.0.0.1",resolve));
+  const addr = upstream.address();
+  if (!addr || typeof addr === "string") throw Error("Missing port");
+  let blocked = false;
+  const proxy = await startOpenCodeProviderProxy({
+    protocol: "openai_compatible_gateway", baseUrl: "http://127.0.0.1:" + addr.port + "/v1",
+    key: "", localBasePath: "/v1",
+  }, "fixture", {}, undefined, [], {current: () => undefined, blocked: () => blocked});
+  const messages = [{role:"user", content:"work"}];
+  const request = {model:"fixture", messages, tools:[{type:"function",function:{name:"glob"}}],
+    tool_choice:"auto", parallel_tool_calls:true};
+  try {
+    for (blocked of [false, true, false]) {
+      const response = await fetch(proxy.baseURL+"/chat/completions", {
+        method:"POST", headers:{Authorization:"Bearer "+proxy.token,"Content-Type":"application/json"},
+        body:JSON.stringify(request),
+      });
+      await response.text();
+    }
+    expect(received).toEqual([request, {model:"fixture", messages}, request]);
+  } finally { await proxy.close(); upstream.closeAllConnections(); upstream.close(); }
+});

@@ -132,3 +132,17 @@ When Paperclip task questions are preferred and available, the build and
 plan agents explicitly deny the built-in question tool. Global permissions
 alone can be overridden by agent defaults. This preserves the Paperclip input
 path for required decisions. It does not authorize automatic approval.
+
+### Accepted blockers
+
+After Paperclip accepts a blocked report, the OpenCode provider proxy omits
+tool definitions and selection settings for the remainder of that turn.
+The assistant can explain the blocker in its final response. Late Paperclip
+operations are rejected before dispatch. Replays of the block itself still
+use the existing receipt and conflict checks. A rejected report remains
+repairable. This behavior is independent of exploration limits and model
+profiles.
+
+This does not cancel already running work or stop a separately scheduled
+retry. Tool omission applies to requests routed through the proxy. It
+assumes the provider respects a request without tools.

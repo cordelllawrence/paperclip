@@ -3688,6 +3688,36 @@ describe("OpenCodeServerDriver", () => {
     await session.close({ reason: "test" });
   });
 
+  it.each([true, false])("guards work after an accepted blocker (accepted=%s)", async accepted => {
+    await chmod(fixture, 0o755);
+    const root = await mkdtemp(join(tmpdir(), "paperclip-block-work-"));
+    roots.push(root);
+    const dispatch = vi.fn(async () => "saved");
+    const driver = new OpenCodeServerDriver({
+      model: "openrouter/test-model", runtimeDirectory: root, command: fixture,
+      environment: { PATH: process.env.PATH, OPENROUTER_API_KEY: "fixture-key" },
+      dynamicTools: [{name: "write_document", inputSchema: {
+        type: "object", properties: {body: {type: "string"}}, required: ["body"],
+      }}],
+      dynamicToolHandler: dispatch,
+      completionFeedback: async () => {
+        if (!accepted) throw Error("Repair this report");
+        return "Accepted blocker";
+      },
+    });
+    const session = await driver.openSession({runId: "block-work", normalizedSessionId: "block-work", workingDirectory: root});
+    try {
+      await session.startTurn({message: {role: "user", text: "block-result late-work-after-block"}});
+      const events = await collectTurnEvents(session.events());
+      const file = (await readdir(root, {recursive:true})).find(name => name.endsWith("late-work.json"));
+      const late = JSON.parse(await readFile(join(root, file!), "utf8"));
+      expect(dispatch).toHaveBeenCalledTimes(accepted ? 0 : 1);
+      expect(late.result.isError === true).toBe(accepted);
+      expect(events.filter(e => e.eventType === "run.result.proposed")).toHaveLength(accepted ? 1 : 0);
+      if (accepted) expect(events.at(-1)?.eventType).toBe("turn.completed");
+    } finally { await session.close({reason:"test"}); }
+  });
+
   it("tells a provider that a turn's accepted blocker is final when it later tries to finish", async () => {
     await chmod(fixture, 0o755);
     const root = await mkdtemp(join(tmpdir(), "paperclip-opencode-block-finish-"));
