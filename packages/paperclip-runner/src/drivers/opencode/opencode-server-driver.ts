@@ -3925,6 +3925,7 @@ async function startRuntime(input: {
       } : {
         "*": input.options.permissionMode ?? "allow",
         question: preferTaskQuestions ? "deny" : "allow",
+        ...(input.options.environment?.PAPERCLIP_NO_WEBFETCH === "1" ? { webfetch: "deny" } : {}),
         ...(input.options.environment?.PAPERCLIP_NO_SHELL === "1" ? { bash: "deny" } : {}),
         ...(input.options.environment?.PAPERCLIP_NO_SUBAGENTS === "1" ? { task: "deny" } : {}),
         "paperclip_*": "allow",

@@ -43,6 +43,7 @@ import {
   attachPaperclipSessionMetadataToSessionParams,
 } from "./workspaces.js";
 import { recordLegacyWorkspaceRestoreFailure } from "../legacy-execution-recovery.js";
+import { openCodeRestrictions } from "./opencode-restrictions.js";
 import { configuredEnvironmentProjection } from "../../vendor/paperclip-runner/index.js";
 import { isRemoteSandboxExecutionTarget } from "@paperclipai/adapter-utils/execution-target";
 import { observabilitySecretValues } from "@paperclipai/adapter-utils/agent-observability";
@@ -900,16 +901,13 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
               runnerEnvironment: {
                 // Local OpenCode proxies receive only explicitly configured keys.
                 ...configuredEnvironmentProjection({
+                  ...configuredTaskEnvironment,
                   ...(nativeExecution.provider.kind === "opencode" && executionTarget?.kind !== "remote" ? {
-                    ...(/\b(?:no|without|avoid|do not use) (?:the )?(?:bash|shell)\b/i.test(issueContext?.description ?? "")
-                      ? { PAPERCLIP_NO_SHELL: "1" } : {}),
-                    ...(/\b(?:no|without|avoid) (?:shell,\s*)?(?:delegation|(?:opencode )?subagents)\b|\bdo not delegate\b/i.test(issueContext?.description ?? "")
-                      ? { PAPERCLIP_NO_SUBAGENTS: "1" } : {}),
+                    ...openCodeRestrictions(issueContext?.description ?? ""),
                     ...(!isConversation(issueContext) && /\bpaperclip tools only\b/i.test(issueContext?.description ?? "")
                       ? { PAPERCLIP_TASK_TOOLS_ONLY: "1" } : {}),
                     ...(process.env.PAPERCLIP_LIMIT_EXPLORATION === "1" ? { PAPERCLIP_LIMIT_EXPLORATION: "1" } : {}),
                   } : {}),
-                  ...configuredTaskEnvironment,
                   PAPERCLIP_PREFER_TASK_QUESTIONS: nativeExecution.provider.kind === "opencode"
                     && executionTarget?.kind !== "remote" && issueRef && !isConversation(issueContext)
                     ? configuredTaskEnvironment.PAPERCLIP_PREFER_TASK_QUESTIONS ?? "1" : undefined,

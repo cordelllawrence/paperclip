@@ -55,9 +55,9 @@ controller still decides which operations to offer and authorize.
 This is a workflow aid. For isolation, configure workspace and network
 access at the host and enforce permissions on the server.
 
-The runner reads PAPERCLIP_TASK_TOOLS_ONLY, PAPERCLIP_NO_SHELL and
+The runner reads PAPERCLIP_TASK_TOOLS_ONLY, PAPERCLIP_NO_WEBFETCH, PAPERCLIP_NO_SHELL and
 PAPERCLIP_NO_SUBAGENTS from its supplied environment. Set a flag to 1 to
-enable it. The latter two deny individual OpenCode built-ins. Remove the
+enable it. The latter three deny individual OpenCode built-ins while retaining assigned MCP tools. Remove the
 setting and start a fresh session to revert. Brief restrictions still apply.
 
 Set PAPERCLIP_LIMIT_EXPLORATION=1 on the server to opt into the local

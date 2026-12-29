@@ -1252,6 +1252,7 @@ describe("OpenCodeServerDriver", () => {
 
   it.each([
     [{ PAPERCLIP_TASK_TOOLS_ONLY: "1" }, { "*": "deny", bash: "deny", task: "deny", external_directory: "deny", "paperclip_*": "allow" }],
+    [{ PAPERCLIP_NO_WEBFETCH: "1", PAPERCLIP_NO_SHELL: "1", PAPERCLIP_NO_SUBAGENTS: "1" }, { "*": "allow", webfetch: "deny", bash: "deny", task: "deny", "paperclip_*": "allow" }],
     [{ PAPERCLIP_NO_SHELL: "1" }, { "*": "allow", bash: "deny" }],
     [{ PAPERCLIP_NO_SUBAGENTS: "1" }, { "*": "allow", task: "deny" }],
   ] as const)("applies configured OpenCode restrictions %j", async (flags, expected) => {
