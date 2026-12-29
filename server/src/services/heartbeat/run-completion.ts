@@ -1,3 +1,4 @@
+import { requiresSearchLead, verifiedLeadPresentation } from "../search-lead-evidence.js";
 import { preserveAcceptedRunUsageProjectionSql } from "../usage-receipts.js";
 import { isContextCompactionRun } from "../context-compaction.js";
 import { providerFailureFromError } from "../../vendor/paperclip-runner/index.js";
@@ -1156,7 +1157,12 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
           livenessRun.contextSnapshot,
           externalChatPresentationAuthorization === CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON,
         );
+        const lead = livenessRun.runtimeMode === "native" && issueId && !externalChatPresentationContext &&
+          !isConversation(issueContext) && requiresSearchLead(issueContext?.description)
+          ? await verifiedLeadPresentation(db, { companyId: livenessRun.companyId, issueId, runId: livenessRun.id }, persistedResultJson)
+          : undefined;
         const resolved = resolveHeartbeatRunResponse({
+          verifiedSearchLead: lead,
           resultJson: persistedResultJson,
           interactionOwnsResponse: Boolean(issueId && readAcceptedTaskContinuationSummary(persistedResultJson) &&
             await hasChatRunOwnedProviderInteraction(db, { companyId: livenessRun.companyId, issueId, runId: livenessRun.id })),

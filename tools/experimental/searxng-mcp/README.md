@@ -64,3 +64,30 @@ guaranteed. The command does not forward credentials or follow redirects.
 It limits queries to 200 characters, waits up to eight seconds and reads
 at most 1 MiB. It returns up to six untrusted leads including original URLs.
 Verify sources before citing them. Empty results differ from tool errors.
+
+## Optional single-lead verification
+
+For a native task with an assigned read-only search connection listed in
+`PAPERCLIP_EXTERNAL_FETCH_CONNECTION_IDS`, use this description in the UI
+or CLI. The standalone marker is case sensitive.
+
+```text
+Evidence: search-lead
+Find one public search lead for the requested topic. In the finish summary
+write exactly three lines. First write Unverified search lead, then the
+exact result title, then its exact URL. If no usable lead is available,
+report what blocked you. Do not claim completion.
+```
+
+Use this only for a single lead. The marker grants no access. The gateway
+records digests of eligible title and URL pairs on allowed searches. A
+completion must match a pair from the same company, issue and run. Correct
+a mismatch using the existing hits. Empty results and unavailable evidence
+both leave this requirement unresolved. Redacted or deleted results cannot
+support completion. Use trusted search connections that return the JSON
+shape shown by this server. An allowed connection can supply false data.
+
+A match confirms what search returned. It says nothing about the page's
+accuracy, official status or relevance. This check covers the native finish
+summary and ordinary automatic task reply. It does not moderate manually
+posted comments, documents, chat replies or other adapters.

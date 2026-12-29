@@ -494,6 +494,8 @@ function decision(
  * decision record and materialize the exact text as an issue comment.
  */
 export function resolveHeartbeatRunResponse(input: {
+  /** Server-verified task response. Null suppresses publication when the receipt is gone. */
+  verifiedSearchLead?: string | null;
   resultJson: Record<string, unknown> | null | undefined;
   /** Server-owned conversation finalization, after normal governance checks. */
   conversationTurnFinished?: boolean;
@@ -534,6 +536,16 @@ export function resolveHeartbeatRunResponse(input: {
           ? "accepted_task_continuation_summary" : "accepted_scheduled_monitor_summary"],
       }),
     };
+  }
+  if (input.verifiedSearchLead !== undefined && !input.interactionOwnsResponse) {
+    const text = input.verifiedSearchLead;
+    const existing = input.existingComment;
+    const reuse = text && existing?.body === text;
+    return { text, decision: decision(text ? "semantic_result_summary" : "none", {
+      commentAction: !text ? "none" : reuse ? "reuse" : "create",
+      ...(reuse ? { commentId: existing.id } : {}),
+      reasonCodes: [text ? "verified_search_lead" : "search_receipt_unavailable"],
+    }) };
   }
   const rawFinalAgentText = readCommentText(input.finalAgentMessage?.text);
   // A run-log preview is an incomplete copy of the agent's message. It never

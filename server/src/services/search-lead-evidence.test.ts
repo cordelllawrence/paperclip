@@ -1,0 +1,71 @@
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { agents, companies, createDb, heartbeatRuns, issues, toolApplications, toolConnections, toolInvocations } from "@paperclipai/db";
+import { startRecoveryPostgres } from "../__tests__/helpers/recovery-postgres.js";
+import { resolveHeartbeatRunResponse } from "./heartbeat-run-summary.js";
+import { validateToolContent } from "./tool-content-guards.js";
+import { validateNativeDeliverableEvidence } from "./native-runtime/native-deliverable-feedback.js";
+import { checkSearchLead, searchReceipt, verifiedLeadPresentation } from "./search-lead-evidence.js";
+
+const connection = randomUUID(), id = randomUUID();
+const hits = [{ title: "First", url: "https://example.org/one" }, { title: "Second", url: "https://example.org/two" }];
+const lead = "Unverified search lead\nFirst\nhttps://example.org/one";
+async function receipt(results = hits) {
+  const content = JSON.stringify({ status: results.length ? "ok" : "no_results", results });
+  const { auditValue, summary } = await validateToolContent({ direction: "result", value: {
+    content, data: { content: [{ type: "text", text: content }], isError: false, structuredContent: null },
+  } });
+  return { id, resultHash: summary.sha256!, resultSummary: searchReceipt(summary, id, connection, auditValue) };
+}
+
+describe("search lead provenance", () => {
+  let temporary: Awaited<ReturnType<typeof startRecoveryPostgres>>;
+  beforeAll(async () => {
+    vi.stubEnv("PAPERCLIP_EXTERNAL_FETCH_CONNECTION_IDS", connection);
+    temporary = await startRecoveryPostgres("search-lead-");
+  });
+  afterAll(async () => { vi.unstubAllEnvs(); await temporary?.cleanup(); });
+
+  it("distinguishes no hits, expired evidence, and a mismatched pair", async () => {
+    expect(checkSearchLead([await receipt([])], lead)).toContain("no results");
+    const row = await receipt();
+    expect(checkSearchLead([row], lead)).toBeNull();
+    for (const summary of [lead.replace("First", "Second"), lead.replace("org", "com"), lead + " official"]) {
+      expect(checkSearchLead([row], summary)).toContain("without searching again");
+    }
+    expect(checkSearchLead([{ ...row, id: randomUUID() }], lead)).toBeTruthy();
+    expect(checkSearchLead([{ ...row, resultHash: "different" }], lead)).toContain("available");
+    expect(checkSearchLead([{ ...row, resultSummary: { ...row.resultSummary, contentDeletedAt: "deleted" } }], lead)).toContain("available");
+    expect(searchReceipt({ summary: lead, sha256: "hash" }, id, connection, { content: lead }).searchLeadHashesV1).toBeUndefined();
+  });
+
+  it("scopes the correction and locked decision to an allowed call and pins publication", async () => {
+    const db = createDb(temporary.connectionString);
+    const companyId = randomUUID(), agentId = randomUUID(), issueId = randomUUID(), runId = randomUUID(), applicationId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Test", issuePrefix: "TEST" });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Worker", adapterType: "paperclip_runner" });
+    await db.insert(issues).values({ id: issueId, companyId, title: "Research" });
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, nativeIssueId: issueId, status: "running" });
+    await db.insert(toolApplications).values({ id: applicationId, companyId, name: "Research", type: "mcp_http" });
+    await db.insert(toolConnections).values({ id: connection, companyId, applicationId, uid: randomUUID(), name: "Search", transport: "mcp_remote" });
+    const scope = { companyId, runId, issueId, description: "Research\nEvidence: search-lead", objective: "Research", semanticToolReceipts: {} };
+    const result = { reportedWorkDisposition: "done", summary: lead };
+    await validateNativeDeliverableEvidence(db, { ...scope, description: null }, result);
+    await validateNativeDeliverableEvidence(db, scope, { reportedWorkDisposition: "blocked" });
+    await db.insert(toolInvocations).values({ ...await receipt(), companyId, agentId, issueId, runId,
+      toolName: "search", connectionId: connection, riskLevel: "read", policyDecision: "allow", status: "succeeded" });
+    for (const key of ["companyId", "issueId", "runId"]) {
+      await expect(validateNativeDeliverableEvidence(db, { ...scope, [key]: randomUUID() }, result)).rejects.toThrow("available");
+    }
+    await expect(validateNativeDeliverableEvidence(db, scope, { ...result, summary: "Invented" })).rejects.toThrow("without searching");
+    await validateNativeDeliverableEvidence(db, { ...scope, lockSources: true, authoritativeDone: true }, result);
+    const resultJson = { nativeResult: result, finalizationPhase: "committed" };
+    const present = async () => resolveHeartbeatRunResponse({ resultJson,
+      verifiedSearchLead: await verifiedLeadPresentation(db, scope, resultJson),
+      finalAgentMessage: { text: "Official https://invented.example/", channel: "final", sourceEventId: null } });
+    expect((await present()).text).toBe(lead);
+    await db.update(toolInvocations).set({ policyDecision: "deny" }).where(eq(toolInvocations.id, id));
+    expect((await present()).text).toBeNull();
+  });
+});

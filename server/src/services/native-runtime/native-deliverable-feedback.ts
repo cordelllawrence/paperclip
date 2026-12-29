@@ -1,3 +1,4 @@
+import { requiresSearchLead, searchLeadProblem } from "../search-lead-evidence.js";
 import { NativePullRequestCompletionError, nativePullRequestCompletionKey, nativePullRequestCompletionReferences, verifyNativePullRequestCompletion } from "./native-pull-request-completion.js";
 import { and, eq } from "drizzle-orm";
 import { createHash } from "node:crypto";
@@ -356,6 +357,7 @@ export async function validateNativeDeliverableEvidence(
     issueId: string;
     runId: string;
     objective: string;
+    description?: string | null;
     semanticToolReceipts: unknown;
     lockSources?: boolean;
     authoritativeDone?: true;
@@ -367,6 +369,10 @@ export async function validateNativeDeliverableEvidence(
 ): Promise<void> {
   const evidence = publicationEvidence(result);
   if (!binding.authoritativeDone && evidence.disposition !== "done") return;
+  if (requiresSearchLead(binding.description)) {
+    const problem = await searchLeadProblem(db, binding, record(result).summary);
+    if (problem) throw new NativeDeliverableEvidenceError(problem);
+  }
   if (!binding.enteringConfiguredReview) {
     try {
       if (binding.lockSources) {

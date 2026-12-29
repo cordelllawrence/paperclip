@@ -120,6 +120,7 @@ export interface ToolCredentialSecretRef {
 }
 
 export interface ToolRedactedValueSummary {
+  searchLeadHashesV1?: string[];
   summary: string;
   sizeBytes?: number | null;
   sha256?: string | null;

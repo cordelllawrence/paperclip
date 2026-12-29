@@ -270,7 +270,7 @@ export async function nativeCompletionFeedback(
     if (!gate.ok) throw new Error(gate.message);
   }
   await validateNativeDeliverableEvidence(db, { companyId: run.companyId, issueId: issue.id, runId,
-    objective, semanticToolReceipts: run.resultJson?.semanticToolReceipts,
+    objective, description: issue.description, semanticToolReceipts: run.resultJson?.semanticToolReceipts,
     enteringConfiguredReview: !isConversation(issue) && completionReviewStageEntry(issue, run.agentId).kind === "starts" }, result);
   if (result.reportedWorkDisposition === "done") {
     // Delegated work can exist even if the agent omitted set_dependencies.

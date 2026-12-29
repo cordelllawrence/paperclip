@@ -1,3 +1,4 @@
+import { searchReceipt } from "./search-lead-evidence.js";
 import { hostProcessesRestricted } from "@paperclipai/adapter-utils/host-process-policy";
 import { withAccountHomeSecretMutationLock } from "@paperclipai/adapter-codex-local/server";
 import { textAsUuid } from "../database-id-filter.js";
@@ -17069,7 +17070,9 @@ export function createToolGatewayService(
           .set({
             status: "succeeded",
             resultHash: resultValidation.summary.sha256 ?? null,
-            resultSummary: resultValidation.summary,
+            resultSummary: connectedMcpExecution && tool.risk === "read"
+              ? searchReceipt(resultValidation.summary, invocationId, tool.connectionId, resultValidation.auditValue)
+              : resultValidation.summary,
             resultSizeBytes: resultValidation.summary.sizeBytes ?? null,
             completedAt,
             updatedAt: completedAt,
