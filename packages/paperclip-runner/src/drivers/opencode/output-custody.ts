@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 
@@ -192,7 +192,7 @@ function redact(line,   i, s, out, k) {
  * (macOS assesses each newly written executable on its first run, which costs
  * over 100 ms).
  */
-export function outputCustodyWrapper(input: { realShell: string; awk: string; mkfifo: string; remove: string; filter: string }): string {
+export function outputCustodyWrapper(input: { realShell: string; awk: string; interactive?: boolean; mkfifo: string; remove: string; filter: string }): string {
   return `#!/bin/sh
 dir=\${${OUTPUT_CUSTODY_DIRECTORY_ENV}:-}
 expected=
@@ -205,7 +205,7 @@ fifo="$dir/out.$$"
 ${quote(input.remove)} -f "$fifo"
 ${quote(input.mkfifo)} -m 600 "$fifo" || exit 126
 end="PAPERCLIP-OUTPUT-END-$${OUTPUT_CUSTODY_NONCE_ENV}-$$"
-PAPERCLIP_OUTPUT_CUSTODY_END="$end" ${quote(input.awk)} -f ${quote(input.filter)} < "$fifo" &
+PAPERCLIP_OUTPUT_CUSTODY_END="$end" ${quote(input.awk)}${input.interactive ? " -W interactive" : ""} -f ${quote(input.filter)} < "$fifo" &
 filter=$!
 exec 3> "$fifo"
 ${quote(input.remove)} -f "$fifo"
@@ -288,7 +288,10 @@ export async function prepareOpenCodeOutputCustody(input: {
     throw new OutputCustodyUnavailableError("Secret output protection needs awk, mkfifo and rm on this computer.");
   }
   const realShell = openCodeDefaultShell(input.environment, input.platform);
-  const wrapperFor = (filter: string) => outputCustodyWrapper({ realShell, awk, mkfifo, remove, filter });
+  // mawk buffers FIFO input until EOF even after the shell has sent the
+  // end marker. A background descendant can keep the FIFO open indefinitely.
+  const interactive = basename(realpathSync(awk)) === "mawk";
+  const wrapperFor = (filter: string) => outputCustodyWrapper({ realShell, awk, interactive, mkfifo, remove, filter });
   const identity = createHash("sha256").update(OUTPUT_CUSTODY_AWK).update("\0").update(wrapperFor("")).digest("hex").slice(0, 24);
   const bin = join(input.binDirectory, identity);
   const filter = join(bin, "redact.awk");
