@@ -39,7 +39,7 @@ it.each([
 it("does no candidate work for deferred delivery, inherited-only, or exhausted budgets", async () => {
   const authorizedCandidates = vi.fn(() => []);
   const input = { toolCatalog: undefined, reserved, authorizedCandidates };
-  expect(await selectRunnerDirectTools({ ...input, toolCatalog: OPENCODE_TOOL_CATALOG })).toEqual([]);
+  expect(await selectRunnerDirectTools({ ...input, toolCatalog: { appToolDelivery: "deferred" } })).toEqual([]);
   expect(await selectRunnerDirectTools({ ...input, toolCatalog: { maxOperations: reserved.length + lifecycle.length } })).toEqual([]);
   expect(await selectRunnerDirectTools({ ...input, reservedRunAttachBytes: runAttachToolCatalogByteLimit() })).toEqual([]);
   expect(authorizedCandidates).not.toHaveBeenCalled();
@@ -130,4 +130,21 @@ it("leaves room for other MCP servers and mandatory tools under the Antigravity 
     (n, tool) => n + Buffer.byteLength(JSON.stringify(tool)) + budget.perToolOverheadBytes, 0);
   expect(cost(narrowed)).toBeLessThanOrEqual(budget.maxBytes);
   expect(cost(catalog.slice(0, narrowed.length + 1))).toBeGreaterThan(budget.maxBytes);
+});
+
+it("bounds OpenCode direct app schemas independently of attach capacity", async () => {
+  const simple = { type: "object", additionalProperties: false, required: ["query"],
+    properties: { query: { type: "string", minLength: 2, maxLength: 200 } } };
+  const candidates = [
+    definition("nested", "Nested", { ...simple, properties: { query: { type: "object" } } }),
+    definition("pattern", "Complex", { ...simple, properties: { query: { type: "string", pattern: ".*" } } }),
+    definition("large", "🙂".repeat(600), simple),
+    definition("first", "Find", simple),
+    definition("second", "Lookup", simple),
+    definition("third", "Browse", simple),
+  ];
+  const input = { reserved, toolCatalog: OPENCODE_TOOL_CATALOG, authorizedCandidates: () => candidates };
+  expect(await selectRunnerDirectTools(input)).toEqual(candidates.slice(3, 5));
+  expect(await selectRunnerDirectTools({ ...input, authorizedCandidates: () =>
+    [definition("a", "x".repeat(1200), simple), definition("b", "x".repeat(1200), simple)] })).toHaveLength(1);
 });

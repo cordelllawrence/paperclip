@@ -1,1 +1,1 @@
-export const OPENCODE_TOOL_CATALOG = Object.freeze({ appToolDelivery: "deferred" } as const);
+export const OPENCODE_TOOL_CATALOG = Object.freeze({ appToolDelivery: "bounded" } as const);

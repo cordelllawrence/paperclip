@@ -26,7 +26,7 @@ export interface NativeRunResult {
 export interface NativeToolCatalog {
   readonly maxOperations?: number;
   readonly maxBytes?: number;
-  readonly appToolDelivery?: "deferred";
+  readonly appToolDelivery?: "deferred" | "bounded";
   readonly bridge?: {
     readonly maxBytes: number;
     readonly perToolOverheadBytes: number;

@@ -90,7 +90,7 @@ export function createLiveAssignedMcpTools(input: {
 }): AssignedMcpTools {
   const { gateway, binding, budget, deliveredInstructions } = input;
   const catalog = runAppCatalog(input.db, gateway, binding);
-  const onDemand = budget.toolCatalog?.appToolDelivery === "deferred";
+  const onDemand = budget.toolCatalog?.appToolDelivery !== undefined;
   let selected: Awaited<ReturnType<typeof catalog.select>> | undefined;
   let deferred = false;
   let reservedDefinitions: AssignedMcpTools["reservedDefinitions"];

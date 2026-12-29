@@ -278,7 +278,7 @@ describe("native backend factory", () => {
       name: "opencode_server",
       version: "1.18.34",
       capabilities: {
-        toolCatalog: { appToolDelivery: "deferred" },
+        toolCatalog: { appToolDelivery: "bounded" },
         steering: true,
         resume: true,
         interruption: true,
@@ -743,7 +743,7 @@ describe("native backend factory", () => {
       name: "opencode_server",
       version: "1.18.34",
       capabilities: {
-        toolCatalog: { appToolDelivery: "deferred" },
+        toolCatalog: { appToolDelivery: "bounded" },
         resume: true,
         interruption: true,
         dynamicTools: true,

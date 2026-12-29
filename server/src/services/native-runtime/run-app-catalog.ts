@@ -126,7 +126,8 @@ export function runAppCatalog(db: Db, gateway: ToolGatewayService, binding: RunT
       // The workspace is still starting. Authorize at most one batch, without
       // building definitions or guessing how many slots the workspace needs.
       if (cachedCandidates || budget.toolCatalog?.appToolDelivery === "deferred") return;
-      const limit = Math.min(batchSize, budget.toolCatalog?.maxOperations ?? batchSize);
+      const limit = Math.min(batchSize, budget.toolCatalog?.maxOperations ?? batchSize,
+        budget.toolCatalog?.appToolDelivery === "bounded" ? 16 : Infinity);
       await resolveBatch(await readCandidates(limit));
     },
     async select(budget: RunCatalogBudget, reserved: Selection["reserved"]) {
@@ -144,8 +145,11 @@ export function runAppCatalog(db: Db, gateway: ToolGatewayService, binding: RunT
                 yield null;
                 continue;
               }
+              const nativeName = directAppToolName(assignedToolName(action.name), action.operationDigest);
+              // Leave room for OpenCode's paperclip_ prefix without dropping either digest.
               const definition = {
-                name: directAppToolName(assignedToolName(action.name), action.operationDigest),
+                name: budget.toolCatalog?.appToolDelivery === "bounded" && nativeName.length > 54
+                  ? "app_" + nativeName.slice(-50) : nativeName,
                 description: `${action.displayName}: ${action.description}`,
                 inputSchema: action.parametersSchema ?? { type: "object", properties: {} },
               };

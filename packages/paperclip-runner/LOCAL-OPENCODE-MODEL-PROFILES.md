@@ -146,3 +146,19 @@ profiles.
 This does not cancel already running work or stop a separately scheduled
 retry. Tool omission applies to requests routed through the proxy. It
 assumes the provider respects a request without tools.
+
+### Assigned app tools
+
+Fresh OpenCode sessions using the live app catalog can call up to two
+authorized actions directly. The runner considers at most 16 candidates
+and allows 2 KiB total for the additional definitions, subject to the
+existing session limits. Only closed object schemas with up to four
+simple scalar fields and a small set of supported keywords qualify.
+OpenCode adds the server prefix to each name, so the app name reserves
+ten characters for it and retains the operation and gateway hashes.
+
+Search and invocation wrappers remain available for other tools and
+when direct delivery is deferred. The gateway resolves each call against
+its run and applies the same task policy and approval checks. A direct
+definition is neither a grant nor a substitute for a connection install.
+Legacy sessions retain their existing discovery contract.

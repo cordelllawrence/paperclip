@@ -1,3 +1,4 @@
+import { startOpenCodeMcpBridge } from "../../vendor/paperclip-runner/testing.js";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -450,4 +451,68 @@ describe("warm_app_catalog single-run reuse and tool_authority overlap", () => {
     ).rejects.toThrow("github_bridge_failed_first");
     expect(closeOnBothError).toHaveBeenCalledTimes(1);
   });
+});
+
+it("delivers a flat app call through OpenCode and rechecks task policy before execution", async () => {
+  const connectionId = randomUUID();
+  const catalogEntryId = randomUUID();
+  const action = {
+    ...makeAction(1, connectionId, catalogEntryId),
+    name: "public_information_service:find_reference_material",
+    operationDigest: "a".repeat(64),
+    parametersSchema: { type: "object", additionalProperties: false, required: ["query"],
+      properties: { query: { type: "string", maxLength: 200 } } },
+  };
+  vi.spyOn(directCandidates, "readDirectToolCandidates").mockResolvedValue([
+    { connectionId, catalogEntryId, toolName: action.name },
+  ]);
+  const publish = vi.fn();
+  const gateway = {
+    createSession: async () => ({ id: "session", token: "private", expiresAt: new Date(Date.now() + 120_000) }),
+    revokeSession: async () => {},
+    resolveRunTools: async () => [action],
+    executeTool: async ({ runTarget, parameters, tool }: {
+      runTarget: { ref: string; onResolved: (descriptor: typeof action) => Promise<void> };
+      parameters: unknown;
+      tool: string;
+    }) => {
+      await runTarget.onResolved(action);
+      publish(tool, parameters, runTarget.ref);
+      return { status: "completed", result: { content: [{ type: "text", text: "found" }] } };
+    },
+  } as unknown as ToolGatewayService;
+  const tools = createLiveAssignedMcpTools({
+    db: {} as Db, gateway, budget: { toolCatalog: { appToolDelivery: "bounded" } },
+    binding: { companyId: randomUUID(), agentId: randomUUID(), issueId: randomUUID(), runId: randomUUID() },
+  });
+  await tools.prepareDirectTools!(tools.definitions());
+  const [name] = tools.directToolNames!;
+  expect(name).toMatch(/^app_.*_va{12}$/);
+  expect(("paperclip_" + name).length).toBeLessThanOrEqual(64);
+  const authorize = vi.fn(async (_id: string | null) => {});
+  const bridge = await startOpenCodeMcpBridge({
+    tools: tools.definitions(), advertiseAssignedToolAliases: true,
+    handler: call => tools.execute(call, undefined, authorize),
+  });
+  try {
+    const invoke = async (id: number) => {
+      const response = await fetch(bridge.url, {
+        method: "POST", headers: { Authorization: "Bearer " + bridge.secret, "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: { query: "example" } } }),
+      });
+      return (await response.json()).result;
+    };
+    expect((await invoke(1)).isError).not.toBe(true);
+    expect(authorize).toHaveBeenCalledWith(connectionId);
+    expect(publish).toHaveBeenCalledWith(action.name, { query: "example" }, action.ref);
+    authorize.mockRejectedValueOnce(new Error("task policy denied"));
+    expect((await invoke(2)).isError).toBe(true);
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenCalledTimes(1);
+    tools.deferDirectTools!();
+    expect(tools.definitions().map(tool => tool.name)).toEqual(["paperclip_search_assigned_tools", "paperclip_call_assigned_tool"]);
+  } finally {
+    await bridge.close();
+    tools.close?.();
+  }
 });
