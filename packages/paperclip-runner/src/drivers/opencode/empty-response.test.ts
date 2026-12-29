@@ -181,7 +181,7 @@ it.each(["reply", "reply-no-completion-tools", "reply-no-finish", "reply-tool-fi
     expect(prompts).toHaveLength(["normal", "foreign-idle", "queued-tool", "stale-tool-work", "control-token-trailing"].includes(mode) ? 1 : mode.startsWith("tool-work") ? 3 : 2);
     if (prompts.length > 1) expect(JSON.stringify(prompts[1]!.parts).includes("paperclip_finish")).toBe(mode !== "reply-no-completion-tools");
     if (prompts.length === 3) {
-      expect(prompts[2]).toMatchObject({ providerID: prompts[0]!.providerID, modelID: prompts[0]!.modelID, system: prompts[0]!.system, variant: "paperclip-no-reasoning" });
+      expect(prompts[2]).toMatchObject({ providerID: prompts[0]!.providerID, modelID: prompts[0]!.modelID, system: prompts[1]!.system, variant: "paperclip-no-reasoning" });
       // Text first, so a chat reply survives a dropped call; then the
       // completion call that an execution task needs to settle.
       expect(JSON.stringify(prompts[2]!.parts)).toContain("Start this response with a short plain-text final answer");
@@ -208,7 +208,9 @@ it.each(["reply", "reply-no-completion-tools", "reply-no-finish", "reply-tool-fi
       message: "OpenCode ended without a final answer or accepted completion report after one correction." } });
     if (prompts.length >= 2) {
       expect(prompts[0]!.variant).toBe(mode === "empty-again" || mode === "reply" || mode.startsWith("reasoning-echo") ? "paperclip-default" : "paperclip-no-reasoning");
-      expect(prompts[1]).toMatchObject({ providerID: prompts[0]!.providerID, modelID: prompts[0]!.modelID, system: prompts[0]!.system, variant: "paperclip-no-reasoning" });
+      const system = mode === "reply-no-completion-tools" ? prompts[0]!.system
+        : prompts[0]!.system + '\nCurrent completionClaim contract (include each criterionId once in criteria): {"contractRevision":"codex-demo-v1","criterionIds":["objective"]}';
+      expect(prompts[1]).toMatchObject({ providerID: prompts[0]!.providerID, modelID: prompts[0]!.modelID, system, variant: "paperclip-no-reasoning" });
       expect(JSON.stringify(prompts[1]!.parts)).toContain("Do not repeat completed actions");
     }
     if (mode === "reasoning-echo" || mode === "reasoning-echo-text-first") {

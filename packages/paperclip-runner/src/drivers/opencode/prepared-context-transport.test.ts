@@ -72,7 +72,8 @@ describe("prepared OpenCode context transport", () => {
     ]);
     expect(JSON.stringify(submitted)).not.toContain('"task"');
     expect(submitted.map(body => body.variant)).toEqual(["paperclip-no-reasoning", "paperclip-default"]);
-    expect(submitted.map(body => body.system)).toEqual(["Prepared agent instructions.", "Prepared agent instructions."]);
+    const system = 'Prepared agent instructions.\nCurrent completionClaim contract (include each criterionId once in criteria): {"contractRevision":"codex-demo-v1","criterionIds":["objective"]}';
+    expect(submitted.map(body => body.system)).toEqual([system, system]);
     await recovered!.session!.close({ reason: "prepared-test-recovery" });
   });
 });

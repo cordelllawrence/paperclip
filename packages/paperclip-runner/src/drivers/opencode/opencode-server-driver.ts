@@ -517,7 +517,7 @@ export class OpenCodeServerDriver implements HarnessDriver {
           onRejectedCall: (call, error) => session?.observeRejectedToolCall(call, error),
           onUpstreamServed: (served) => session?.observeUpstreamServed(served),
           currentContract: () => session?.currentContract(),
-          blocked: () => session?.hasAcceptedBlocker() ?? false,
+          reportAccepted: () => session?.acceptedTerminalTool() != null,
           dispatch: (call) => {
             if (session === null)
               throw new Error("OpenCode session is not ready for tool calls");
@@ -893,9 +893,13 @@ class OpenCodeHarnessSession implements HarnessSession {
     };
   }
 
-  hasAcceptedBlocker(): boolean {
-    return this.#activeTurnId !== null && this.#resultTurnId === this.#activeTurnId
-      && this.#result?.reportedWorkDisposition === "blocked";
+  acceptedTerminalTool(): string | null {
+    if (this.#activeTurnId === null || this.#resultTurnId !== this.#activeTurnId) return null;
+    switch (this.#result?.reportedWorkDisposition) {
+      case "blocked": return PRP_BLOCK_TOOL_NAME;
+      case "done": return PRP_COMPLETION_TOOL_NAME;
+      default: return null;
+    }
   }
 
   currentContract() {
@@ -1083,7 +1087,7 @@ class OpenCodeHarnessSession implements HarnessSession {
     const modelID = modelParts.join("/");
     const contract = this.#taskEnvelope.completionContract;
     const claim = { contractRevision: contract.revision, criterionIds: contract.criteria.map(c => c.id) };
-    const system = this.#sendFullContext
+    const system = this.#sendFullContext || !this.#completionTools.length
       ? this.#systemInstructions
       : this.#systemInstructions + "\nCurrent completionClaim contract (include each criterionId once in criteria): " + JSON.stringify(claim);
     await api(
@@ -1816,10 +1820,10 @@ class OpenCodeHarnessSession implements HarnessSession {
     const turnId = this.#activeTurnId;
     if (turnId === null)
       throw new Error("OpenCode tool call is not bound to an active turn");
-    // Calls can already be queued when the controller accepts the blocker.
-    // Leave block replays to the existing fingerprint/receipt checks. Reject
-    // other work before even resolving a finish continuation via task reads.
-    if (this.hasAcceptedBlocker() && tool !== PRP_BLOCK_TOOL_NAME) {
+    // Calls may already be queued at acceptance. Only a replay of the same
+    // reporting tool may proceed to the existing fingerprint and receipt checks.
+    const acceptedTool = this.acceptedTerminalTool();
+    if (acceptedTool && tool !== acceptedTool) {
       const reason = prpSemanticResultConflictMessage(this.#result);
       this.observeRejectedToolCall(call, reason);
       throw new Error(reason);
@@ -1843,7 +1847,8 @@ class OpenCodeHarnessSession implements HarnessSession {
         if (this.#closed || this.#completionSettlement)
           throw new Error("A completion is already settling or the session is closed");
         this.#completionSettlement = new Promise<void>(resolve => { settle = resolve; });
-        const completionInput = await resolveCompletionContinuation(call.arguments, this.#runId,
+        // A changed replay must not read task context to manufacture a new yield.
+        const completionInput = acceptedTool ? call.arguments : await resolveCompletionContinuation(call.arguments, this.#runId,
           this.#dynamicToolHandler ? () => this.#dynamicToolHandler!({
             tool: "get_task_context", callId: `${call.callId}:continuation`,
             threadId: this.#providerSessionId, turnId, arguments: {},
@@ -3644,7 +3649,7 @@ async function startRuntime(input: {
   onStartupSpan?: (span: ProviderPerformanceSpan) => void;
   onRejectedCall?: OpenCodeMcpBridgeOptions["onRejectedCall"];
   onUpstreamServed?: (served: UpstreamServed | null) => void;
-  blocked: () => boolean;
+  reportAccepted: () => boolean;
   currentContract: () => CodexTaskEnvelope["completionContract"] | undefined;
   dispatch: (call: {
     tool: string;
@@ -3765,7 +3770,7 @@ async function startRuntime(input: {
                 custody?.values ?? [],
                 {
                   current: input.currentContract,
-                  blocked: input.blocked,
+                  reportAccepted: input.reportAccepted,
                   onCutoff: () => input.options.onDiagnostic?.("Stopped malformed finish arguments after a runaway numeric suffix."),
                 },
               )

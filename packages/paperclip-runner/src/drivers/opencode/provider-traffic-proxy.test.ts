@@ -128,7 +128,7 @@ it("offers only final text after an accepted blocker and restores tools on the n
   const proxy = await startOpenCodeProviderProxy({
     protocol: "openai_compatible_gateway", baseUrl: "http://127.0.0.1:" + addr.port + "/v1",
     key: "", localBasePath: "/v1",
-  }, "fixture", {}, undefined, [], {current: () => undefined, blocked: () => blocked});
+  }, "fixture", {}, undefined, [], {current: () => undefined, reportAccepted: () => blocked});
   const messages = [{role:"user", content:"work"}];
   const request = {model:"fixture", messages, tools:[{type:"function",function:{name:"glob"}}],
     tool_choice:"auto", parallel_tool_calls:true};

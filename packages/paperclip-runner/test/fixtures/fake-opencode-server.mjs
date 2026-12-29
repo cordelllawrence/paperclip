@@ -320,9 +320,13 @@ async function callTerminalTool(promptBody, signal) {
     }
     return first;
   }
-  if (blocked && String(prompt.message ?? "").includes("late-work-after-block")) {
-    const late = await mcpRequest("tools/call", {name: "write_document", arguments: {body: "late"}});
-    await writeFile(join(process.env.XDG_DATA_HOME, "late-work.json"), JSON.stringify(late));
+  if (String(prompt.message ?? "").includes("late-work-after-report")) {
+    if (!blocked && !first.result?.isError) {
+      await mcpRequest("tools/call", {name: "paperclip_finish", arguments: {...result, reportedWorkDisposition: "yielded"}});
+    }
+    const read = await mcpRequest("tools/call", {name: "read_reference", arguments: {}});
+    const write = await mcpRequest("tools/call", {name: "write_document", arguments: {body: "late"}});
+    await writeFile(join(process.env.XDG_DATA_HOME, "late-work.json"), JSON.stringify({read, write}));
   }
   if (blocked && String(prompt.message ?? "").includes("finish-after-block")) {
     const done = structuredClone(result);

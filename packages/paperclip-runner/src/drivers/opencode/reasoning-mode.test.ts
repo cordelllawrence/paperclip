@@ -44,8 +44,9 @@ describe("per-turn OpenCode reasoning", () => {
       }
       expect(submitted.map(body => body.variant)).toEqual(["paperclip-default", "paperclip-no-reasoning", "paperclip-default"]);
       expect(submitted[0]!.system).toBe(instructions);
-      for (const body of submitted) {
-        expect(body.system).toBe(instructions);
+      const retained = instructions + '\nCurrent completionClaim contract (include each criterionId once in criteria): {"contractRevision":"17","criterionIds":["objective"]}';
+      for (const [index, body] of submitted.entries()) {
+        expect(body.system).toBe(index === 0 ? instructions : retained);
         expect(JSON.stringify(body).split(instructions)).toHaveLength(2);
       }
       const envelope = JSON.parse(submitted[0]!.parts[0].text);
