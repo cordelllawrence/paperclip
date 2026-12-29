@@ -10,6 +10,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import type { LiveEvent } from "@paperclipai/shared";
 import { requestConfirmationPayloadSchema } from "@paperclipai/shared";
 import { subscribeCompanyLiveEvents } from "../services/live-events.js";
+import { createLiveAssignedMcpTools } from "../services/native-runtime/live-assigned-mcp-tools.js";
 import { assignedToolName as nativeAssignedToolName } from "../services/native-runtime/assigned-mcp-tools.js";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -2366,7 +2367,7 @@ describeEmbeddedPostgres("tool gateway acceptance", () => {
       const company = await createCompany(db);
       const agent = await createAgent(db, company.id);
       const unprofiledAgent = await createAgent(db, company.id);
-      const { run } = await createIssueAndRun(db, company.id, agent.id);
+      const { run, issue } = await createIssueAndRun(db, company.id, agent.id);
       const { run: unprofiledRun } = await createIssueAndRun(db, company.id, unprofiledAgent.id);
       const localTool = await createLocalStdioMcpTool(db, company.id, {
         applicationKey: "local-demo",
@@ -2403,6 +2404,26 @@ describeEmbeddedPostgres("tool gateway acceptance", () => {
 
       expect((await gateway.listToolsForSession(session.token)).map(t => t.name)).toContain(expectedName);
       await expect(gateway.listToolsForSession(unprofiledSession.token)).resolves.toEqual([]);
+      await db.insert(toolConnectionInstalls).values({
+        companyId: company.id, connectionId: localTool.connection.id, targetType: "agent", targetId: agent.id,
+      });
+      const binding = { companyId: company.id, agentId: agent.id, runId: run.id, issueId: issue.id };
+      const live = createLiveAssignedMcpTools({ db, binding, gateway, budget: {toolCatalog: {appToolDelivery:"deferred"} } });
+      try {
+        const page = await live.execute({ tool: "paperclip_search_assigned_tools", arguments: { query: "" } }) as {
+          tools: { name: string; ref: string }[];
+        };
+        const { name, ref } = page.tools[0]!;
+        const call = (query: unknown) => ({ tool: "paperclip_call_assigned_tool", arguments: { name, ref, arguments: {query} } });
+        await expect(live.execute(call("blocked"), "standard", async id => {
+          expect(id).toBe(localTool.connection.id);
+          throw new Error("research denied");
+        })).rejects.toThrow("research denied");
+        await expect(live.execute(call({query:"nested"}))).rejects.toThrow(/must be a string/);
+        expect(queries).toEqual([]);
+        await live.execute(call("live query"));
+        expect(queries.splice(0)).toEqual(["live query"]);
+      } finally { live.close(); }
       const invoke = () => gateway.executeTool({ sessionToken: session.token, tool: expectedName, parameters: { query: "test query" } });
       const result = await invoke();
       expect(result).toMatchObject({status: "completed", result: {content: expect.stringContaining("example.org")}});

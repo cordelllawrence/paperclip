@@ -29,7 +29,7 @@ const wrappers = [
   },
   {
     name: CALL_TOOL,
-    description: "Run a connected app action with its returned name, ref and arguments matching inputSchema. The same permissions and approvals apply as for a direct call.",
+    description: "Run a connected app action with its returned name, ref and arguments matching inputSchema. For a string field, pass its value directly inside arguments, e.g. {\"query\":\"keywords\"}. The same permissions and approvals apply as for a direct call.",
     inputSchema: z.toJSONSchema(invoke, { target: "draft-7" }),
   },
 ];
@@ -142,7 +142,7 @@ export function createLiveAssignedMcpTools(input: {
       const parsed = invoke.safeParse(call.arguments);
       return parsed.success && gateway.isRunToolReadOnly({ ...await catalog.authenticate(), ref: parsed.data.ref });
     },
-    async execute(call) {
+    async execute(call, _mode, authorizeConnection) {
       if (call.tool === SEARCH_TOOL) {
         const { query, cursor, limit, schemaTool, schemaOffset } = search.parse(call.arguments);
         if (schemaTool !== undefined) {
@@ -172,7 +172,20 @@ export function createLiveAssignedMcpTools(input: {
         sessionToken, tool: direct?.name ?? wrapped?.name, parameters: wrapped?.arguments ?? call.arguments,
         runTarget: {
           ...binding, ref, deliveredInstructions,
-          onResolved(tool) {
+          async onResolved(tool) {
+            await authorizeConnection?.(tool.connectionId ?? null);
+            // The wrapper exposes an open arguments object. Reject an extra
+            // object layer against the resolved schema before calling the app.
+            if (wrapped) {
+              const schema = tool.parametersSchema as { properties?: Record<string, { type?: unknown }> } | undefined;
+              for (const [key, value] of Object.entries(wrapped.arguments)) {
+                if (value && typeof value === "object" && schema?.properties?.[key]?.type === "string") {
+                  const field = /^[a-zA-Z0-9_-]{1,64}$/.test(key) ? key : "field";
+                  throw new Error("assigned_mcp_tool_invalid_arguments: arguments." + field
+                    + " must be a string. Pass the text directly, without a nested object.");
+                }
+              }
+            }
             review = tool.providerType === "paperclip_github_chat" && tool.upstreamToolName === "submit_review";
           },
         },
