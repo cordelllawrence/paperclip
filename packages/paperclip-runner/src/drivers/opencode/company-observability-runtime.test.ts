@@ -245,7 +245,8 @@ it.skipIf(!enabled).each([
     const spans = exports[0].resourceSpans[0].scopeSpans[0].spans;
     const tools = spans.filter((span: any) => span.name.endsWith(`tool ${name}`));
     expect(tools.map((span: any) => [span.name, span.status.code]).sort()).toEqual([
-      [`opencode tool ${name}`, cancelled ? 0 : 1], [`tool ${name}`, status],
+      // The MCP bridge preserves controller failures. Both spans must agree.
+      [`opencode tool ${name}`, status], [`tool ${name}`, status],
     ]);
     for (const span of tools) {
       if (cancelled) expect(span.attributes).toContainEqual({ key: "paperclip.tool.outcome", value: { stringValue: "cancelled" } });
