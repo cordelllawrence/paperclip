@@ -3735,6 +3735,7 @@ async function startRuntime(input: {
       mkdir(cacheHome, { recursive: true, mode: 0o700 }),
       realpath(input.cwd),
       startOpenCodeMcpBridge({
+        simpleTaskQuestions: preferTaskQuestions,
         expandFinish: input.expandFinish,
         internalOnly: input.options.environment?.PAPERCLIP_TASK_TOOLS_ONLY === "1",
         scopeCallIds: true,

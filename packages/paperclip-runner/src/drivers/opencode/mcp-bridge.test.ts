@@ -906,3 +906,34 @@ it("summarizes large task API results and keeps taskOffset local", async () => {
   expect(JSON.parse(first.jsonFragment + last.jsonFragment).description).toHaveLength(5000);
   expect(handler.mock.calls[2]![0]).toMatchObject({ arguments: {} });
 });
+
+it("expands optional flat questions before validation without changing routing or granting approvals", async () => {
+  const descriptor = CAPABILITY_SEMANTIC_TOOL_CATALOG.find(tool => tool.operationId === "request_human_input")!;
+  const received: unknown[] = [];
+  const bridge = await startOpenCodeMcpBridge({
+    simpleTaskQuestions: true,
+    tools: [{ name: "request_human_input", inputSchema: descriptor.inputSchema }],
+    handler: async call => { received.push(call.arguments); return { ok: true }; },
+  });
+  bridges.push(bridge);
+  const listed = await (await rpc(bridge, { id: 1, method: "tools/list" })).json();
+  expect(listed.result.tools.find((t: {name: string}) => t.name === "request_human_input").inputSchema.properties.questionOptions.type).toBe("array");
+  let id = 1;
+  const base = { interactionKind: "questions", prompt: "Which audience?", title: "Audience", continuationPolicy: "wake_assignee" };
+  const ask = async (args: Record<string, unknown>) => (await (await rpc(bridge, {
+    id: ++id, method: "tools/call", params: { name: "request_human_input", arguments: { ...base, idempotencyKey: "ask-" + id, ...args } },
+  })).json()).result;
+  expect((await ask({ questionOptions: ["Visitors", "Owners"] })).isError).not.toBe(true);
+  expect((await ask({ questionOptions: [] })).isError).not.toBe(true);
+  expect(received[0]).toMatchObject({ ...base, idempotencyKey: "ask-2", payload: { questionSet: {
+    schema: "paperclip.question_set.v1", questions: [{ prompt: base.prompt, required: true, answerMode: "single_select",
+      options: [{ id: "option-1", label: "Visitors" }, { id: "option-2", label: "Owners" }] }],
+  } } });
+  expect(received[1]).toMatchObject({ payload: { questionSet: { questions: [{ answerMode: "text" }] } } });
+  for (const invalid of [{ questionOptions: [" "] }, { questionOptions: ["a", "a"] },
+    { questionOptions: [], interactionKind: "confirmation" }, { questionOptions: [], payload: {} },
+    { questionOptions: [], continuationPolicy: "bogus" }]) {
+    expect((await ask(invalid)).isError).toBe(true);
+  }
+  expect(received).toHaveLength(2);
+});

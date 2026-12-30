@@ -39,6 +39,7 @@ export interface OpenCodeMcpBridgeOptions {
   /** Scope controller dispatch without changing JSON-RPC replay or cancellation IDs. */
   scopeCallIds?: boolean;
   compactToolOutput?: boolean;
+  simpleTaskQuestions?: boolean;
   explorationLimit?: number;
   expandFinish?: (input: unknown) => unknown;
   tools?: readonly Readonly<Record<string, unknown>>[];
@@ -125,6 +126,24 @@ const coordinationTools = new Set([
   PRP_COMPLETION_TOOL_NAME, PRP_BLOCK_TOOL_NAME,
 ]);
 
+// Expand only the explicitly advertised shorthand. Invalid or mixed shapes
+// still reach the original validator with their unknown property intact.
+function expandTaskQuestion(input: unknown): unknown {
+  if (!isRecord(input) || input.interactionKind !== "questions" || Object.hasOwn(input, "payload")) return input;
+  const { questionOptions, ...base } = input;
+  if (!Array.isArray(questionOptions) || questionOptions.length > 128 ||
+      questionOptions.some(label => typeof label !== "string" || !label.trim() || label.length > 1000) ||
+      new Set(questionOptions.map(label => label.trim())).size !== questionOptions.length) return input;
+  const question = {
+    id: "question", prompt: input.prompt, required: true,
+    ...(questionOptions.length ? {
+      answerMode: "single_select",
+      options: questionOptions.map((label, index) => ({ id: "option-" + (index + 1), label })),
+    } : { answerMode: "text" }),
+  };
+  return { ...base, payload: { questionSet: { schema: "paperclip.question_set.v1", questions: [question] } } };
+}
+
 export async function startOpenCodeMcpBridge(
   options: OpenCodeMcpBridgeOptions,
 ): Promise<OpenCodeMcpBridge> {
@@ -139,8 +158,23 @@ export async function startOpenCodeMcpBridge(
     for (const tool of admittedTools) documents.enable(tool.name, tool.inputSchema);
   }
   const validators = compileValidators(admittedTools);
+  let simpleTaskQuestions = false;
   const servedTools = tools.map((tool) => {
     const inputSchema = advertisedRunnerToolInputSchema(tool.name, tool.inputSchema);
+    if (options.simpleTaskQuestions && tool.name === "request_human_input" &&
+        isRecord(inputSchema.properties) && isRecord(inputSchema.properties.payload) &&
+        isRecord(inputSchema.properties.payload.properties) && inputSchema.properties.payload.properties.questionSet &&
+        !Object.hasOwn(inputSchema.properties, "questionOptions") && inputSchema.additionalProperties === false) {
+      simpleTaskQuestions = true;
+      return {
+        ...tool,
+        description: "For one question use interactionKind questions and questionOptions instead of payload. " + (tool.description ?? ""),
+        inputSchema: { ...inputSchema, properties: { ...inputSchema.properties, questionOptions: {
+          type: "array", maxItems: 128, items: { type: "string", minLength: 1, maxLength: 1000 },
+          description: "Use prompt as the question. Supply unique labels for a single choice or [] for free text. Omit payload.",
+        } } },
+      };
+    }
     return inputSchema === tool.inputSchema ? tool : { ...tool, inputSchema };
   });
   // OpenCode adds the MCP server name. Advertise short names only when
@@ -256,6 +290,7 @@ export async function startOpenCodeMcpBridge(
       calls,
       controllers,
       handler: options.handler,
+      simpleTaskQuestions,
       expandFinish: options.expandFinish,
       onRejectedCall: options.onRejectedCall,
       diagnoseFinishInput,
@@ -352,6 +387,7 @@ async function handleRequest(
   response: ServerResponse,
   context: {
     dispatchPrefix: string;
+    simpleTaskQuestions: boolean;
     expandFinish?: OpenCodeMcpBridgeOptions["expandFinish"];
     delivery: ToolDelivery;
     diagnoseToolDelivery: (callId: string, delivery: ToolDelivery, outcome: ToolDeliveryOutcome, written: boolean, input?: ToolDeliveryInput) => void;
@@ -471,6 +507,7 @@ async function handleRequest(
     return;
   }
   const received = tool === PRP_COMPLETION_TOOL_NAME && context.expandFinish ? context.expandFinish(params.arguments ?? {})
+    : tool === "request_human_input" && context.simpleTaskQuestions ? expandTaskQuestion(params.arguments ?? {})
     : (tool === "write_document" || tool === "write_task_document") &&
     isRecord(params.arguments) && (params.arguments.baseRevisionId === "" || params.arguments.baseRevisionId === "null" || params.arguments.baseRevisionId === "None")
     ? { ...params.arguments, baseRevisionId: null } : params.arguments ?? {};
