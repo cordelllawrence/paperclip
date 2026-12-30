@@ -1,5 +1,5 @@
 import { narrowUnproductiveLookups } from "./exploration-feedback.js";
-import { guardFinishStream } from "./finish-stream.js";
+import { guardFinishStream, type StreamCutoff } from "./finish-stream.js";
 import { modelProfile } from "./model-profile.js";
 import { localReasoning } from "./local-reasoning.js";
 import { selectLookupHistory, shortenLookupInstructions } from "./lookup-instructions.js";
@@ -540,7 +540,7 @@ export async function startOpenCodeProviderProxy(
     current: () => { revision: string; criteria: readonly { id: string }[] } | undefined;
     reportAccepted?: () => boolean;
     offerSelection?: (payload: Record<string, unknown>) => boolean;
-    onCutoff?: () => void;
+    onCutoff?: (reason: StreamCutoff) => void;
   },
 ): Promise<OpenCodeProviderProxy> {
   const profile = modelProfile(route, model, environment);
@@ -734,11 +734,13 @@ export async function startOpenCodeProviderProxy(
         response.writeHead(status, headers);
         const counter = metered.counter();
         let cutoff = false;
-        const source = finish && matched.upstreamSuffix === "/chat/completions" && payload.stream === true
+        const guardArguments = finish || (profile && Array.isArray(payload.tools)
+          && payload.tools.some(tool => tool?.function?.name === "paperclip_request_human_input"));
+        const source = guardArguments && matched.upstreamSuffix === "/chat/completions" && payload.stream === true
           && status === 200 && !headers["content-encoding"] && /^text\/event-stream\b/i.test(headers["content-type"] ?? "")
-          ? guardFinishStream(upstream, () => {
+          ? guardFinishStream(upstream, reason => {
               cutoff = true;
-              try { completion?.onCutoff?.(); } catch { /* Telemetry is optional. */ }
+              try { completion?.onCutoff?.(reason); } catch { /* Telemetry is optional. */ }
             }) : upstream;
         if (onServed && status >= 200 && status < 300) {
           await pipeline(

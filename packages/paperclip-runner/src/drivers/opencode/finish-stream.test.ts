@@ -68,3 +68,61 @@ it("cuts off runaway finish arguments, keeps the call invalid and allows a clean
     upstream.close();
   }
 });
+
+it("interrupts looping question arguments across fragments and preserves real questions", async () => {
+  const name = "paperclip_request_human_input";
+  const broken = `{"payload":{"version":1,"questionSet':{'schema':'paperclip.question_set.v1','title':'${"x".repeat(700)}'}`;
+  const loops = ["# end of payload object  ", "</function>  ", "</tool_call></function>"];
+  const bad = loops.map(loop => frame(broken, name)
+    + [...loop.repeat(loop.startsWith("</tool_call>") ? 6 : 12).trimEnd()].map(c => frame(c)).join(""));
+  const quoted = JSON.stringify({ payload: { questionSet: { questions: [
+    { prompt: 'An escaped quote " and markup: ' + loops.map(s => s.repeat(80)).join("") },
+  ] } } });
+  const good = [
+    frame(quoted, name),
+    frame(broken, name) + frame(loops[0]!.repeat(11)),
+    frame(broken, name) + frame(loops[1]!.repeat(20), undefined, 1),
+    frame(broken + loops[1]!.repeat(20), "write_document"),
+    frame(JSON.stringify({ prompt: "Choose an audience" }), name),
+  ];
+  const sent = [...bad, ...good];
+  const reasons: string[] = [];
+  let next = 0;
+  let cancelled = 0;
+  const upstream = createServer((req, res) => {
+    req.resume();
+    const index = next++;
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(sent[index]!.slice(0, 17));
+    res.write(sent[index]!.slice(17));
+    if (index >= bad.length) return res.end(done);
+    const timer = setTimeout(() => res.end(frame("LATE") + done), 1500);
+    res.on("close", () => { clearTimeout(timer); if (!res.writableEnded) cancelled++; });
+  });
+  await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
+  const address = upstream.address();
+  if (!address || typeof address === "string") throw Error("fixture has no port");
+  const baseUrl = "http://127.0.0.1:" + address.port + "/v1";
+  const model = "fixture";
+  const proxy = await startOpenCodeProviderProxy({
+    protocol: "openai_compatible_gateway", baseUrl, localBasePath: "/v1", key: "", configurableReasoning: true,
+  }, model, configuredEnvironmentProjection({ PAPERCLIP_OPENCODE_MODEL_PROFILE: JSON.stringify({ baseUrl, model }) }), undefined, [], {
+    current: () => undefined, onCutoff: reason => reasons.push(reason),
+  });
+  try {
+    for (const stream of sent) {
+      const response = await fetch(proxy.baseURL + "/chat/completions", {
+        method: "POST", headers: { Authorization: "Bearer " + proxy.token, "Content-Type": "application/json" },
+        body: JSON.stringify({ model, messages: [], stream: true, tools: [{ type: "function", function: { name } }] }),
+      });
+      expect(await response.text()).toBe(stream + done);
+    }
+    expect(reasons).toEqual(bad.map(() => "question_argument_loop"));
+    expect(cancelled).toBe(bad.length);
+    expect(proxy.traffic.evidence().providerInflightResponses).toBe(0);
+  } finally {
+    await proxy.close();
+    upstream.closeAllConnections();
+    upstream.close();
+  }
+});

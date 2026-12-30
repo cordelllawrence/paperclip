@@ -3793,7 +3793,9 @@ async function startRuntime(input: {
                   current: input.currentContract,
                   offerSelection: input.offerSelection,
                   reportAccepted: input.reportAccepted,
-                  onCutoff: () => input.options.onDiagnostic?.("Stopped malformed finish arguments after a runaway numeric suffix."),
+                  onCutoff: reason => input.options.onDiagnostic?.(reason === "question_argument_loop"
+                    ? "Stopped malformed human-input arguments after repeated delimiters. No question was submitted by the proxy."
+                    : "Stopped malformed finish arguments after a runaway numeric suffix."),
                 },
               )
               : null;
