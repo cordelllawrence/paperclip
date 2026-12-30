@@ -380,7 +380,7 @@ function sameRegularFile(left: string, right: string): boolean {
   );
 }
 
-function quarantineLocalRuntimeState(root: string, reason: unknown): never {
+function quarantineLocalRuntimeState(root: string, reason: unknown, identityMismatch = false): never {
   assertRealDirectory(root);
   const quarantine = resolve(
     dirname(root),
@@ -391,6 +391,9 @@ function quarantineLocalRuntimeState(root: string, reason: unknown): never {
   const detail = reason instanceof Error ? reason.message : String(reason);
   throw new Error(
     `native_runner_state_quarantined: ${detail}; the prior state was preserved for operator recovery`,
+    // Signal missing local state only after the move succeeded. The driver
+    // still requires a settled session before classifying a fresh start.
+    identityMismatch ? { cause: new NativeRunnerResumeStateUnavailableError() } : undefined,
   );
 }
 
@@ -8131,7 +8134,7 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
           prefetchedPrepare = null;
         }
         // Locally owned state is preserved aside for operator recovery.
-        if (localStateOwner) quarantineLocalRuntimeState(this.#root, error);
+        if (localStateOwner) quarantineLocalRuntimeState(this.#root, error, !rotationIdentityValid);
         throw error;
       }
       identity = desiredIdentity;

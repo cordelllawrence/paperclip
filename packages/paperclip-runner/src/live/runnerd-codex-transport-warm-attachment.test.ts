@@ -1,3 +1,4 @@
+import { isRunnerResumeStateUnavailable } from "../contracts/harness-driver.js";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -1250,9 +1251,10 @@ it.each([
       },
     });
     try {
-      await expect(bundle.transport.request("thread/read", {})).rejects.toThrow(
-        "native_runner_state_quarantined",
-      );
+      const failure = await bundle.transport.request("thread/read", {}).then(() => null, error => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure.message).toContain("native_runner_state_quarantined");
+      expect(isRunnerResumeStateUnavailable(failure)).toBe(true);
       expect(await readdir(stateDirectory)).toEqual([]);
       expect(
         (await readdir(container)).some((entry) =>
