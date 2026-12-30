@@ -1262,6 +1262,7 @@ export class PaperclipRunnerToolAuthority {
         const { paperclipLeadChoices: _reserved, ...payload } = record(result);
         const choices = requiresSearchLead(current.issue.description) ? await searchLeadChoices(this.db, {
           companyId: current.run.companyId, issueId: current.issue.id, runId: current.run.id,
+          description: current.issue.description,
         }, payload) : [];
         if (choices.length) result = { paperclipLeadChoices: { runId: current.run.id, choices }, ...payload };
         else if (Object.hasOwn(record(result), "paperclipLeadChoices")) result = payload;

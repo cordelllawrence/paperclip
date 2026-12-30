@@ -58,6 +58,17 @@ describe("search lead provenance", () => {
     const response = { content: JSON.stringify({ status: "ok", results: hits }), data: { isError: false } };
     const choices = await searchLeadChoices(db, scope, response);
     expect(choices).toHaveLength(2);
+    const rule = (literal: string) => ({ ...scope, description: scope.description + "\nLead title contains: " + literal });
+    expect(await searchLeadChoices(db, rule("irs"), response)).toEqual([choices[0]]);
+    await validateNativeDeliverableEvidence(db, rule("First"), result);
+    for (const literal of ["first", "example.org", ".*", "Missing", "", "First\nLead title contains: Second"]) {
+      const constrained = rule(literal);
+      expect(await searchLeadChoices(db, constrained, response)).toEqual([]);
+      await expect(validateNativeDeliverableEvidence(db, constrained, result)).rejects.toThrow(/title/);
+      await expect(validateNativeDeliverableEvidence(db, { ...constrained, lockSources: true, authoritativeDone: true }, result)).rejects.toThrow(/title/);
+      await validateNativeDeliverableEvidence(db, constrained, { reportedWorkDisposition: "blocked" });
+      expect(await verifiedLeadPresentation(db, constrained, { nativeResult: result, finalizationPhase: "committed" })).toBeNull();
+    }
     expect(choices[0]).toEqual({ id: expect.stringMatching(/^lead-[a-f0-9]{12}$/), summary: lead });
     expect(choices[1]?.id).not.toBe(choices[0]?.id);
     expect(await searchLeadChoices(db, scope, { ...response, data: { isError: true } })).toEqual([]);

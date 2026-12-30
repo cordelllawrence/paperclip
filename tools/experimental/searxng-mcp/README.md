@@ -79,6 +79,20 @@ exact result title, then its exact URL. If no usable lead is available,
 report what blocked you. Do not claim completion.
 ```
 
+To require an exact substring in the result title, add one standalone line
+to the marked task description in either the UI or CLI.
+
+```text
+Lead title contains: REF-2027
+```
+
+The prefix and match are case sensitive. The value is literal text with
+surrounding whitespace trimmed. Empty values, repeated directives and
+values over 200 UTF-16 code units prevent completion. Only qualifying
+results receive shortcuts. If none qualify, report the missing match as
+a blocker and ask for a source. A general prose requirement still relies
+on agent judgment. The check cannot establish the truth of a result.
+
 Use this only for a single lead. The marker grants no access. The gateway
 records digests of eligible title and URL pairs on allowed searches. A
 completion must match a pair from the same company, issue and run. Correct

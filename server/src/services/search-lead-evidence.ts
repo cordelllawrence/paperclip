@@ -52,7 +52,13 @@ function eligibleLeads(audit: unknown) {
 
 type Receipt = Pick<typeof calls.$inferSelect, "id" | "resultHash" | "resultSummary">;
 
-export function checkSearchLead(rows: Receipt[], summary: unknown): string | null {
+export function checkSearchLead(rows: Receipt[], summary: unknown, description?: string | null): string | null {
+  const rules = description?.split(/\r?\n/).map(line => line.trim())
+    .filter(line => line.startsWith("Lead title contains:")) ?? [];
+  const required = rules[0]?.slice("Lead title contains:".length).trim();
+  if (rules.length && (rules.length !== 1 || !required || required.length > 200)) {
+    return "Invalid lead title condition. Ask for one nonempty literal of at most 200 characters.";
+  }
   let available = false;
   let hits = false;
   for (const { id, resultHash, resultSummary: receipt } of rows) {
@@ -62,7 +68,12 @@ export function checkSearchLead(rows: Receipt[], summary: unknown): string | nul
     if (!receipt.searchLeadHashesV1.length) continue;
     hits = true;
     if (typeof summary === "string" && summary.length <= 800 &&
-        receipt.searchLeadHashesV1.includes(digest(id, resultHash, summary.trim()))) return null;
+        receipt.searchLeadHashesV1.includes(digest(id, resultHash, summary.trim()))) {
+      if (required && !summary.trim().split("\n")[1]?.includes(required)) {
+        return "The verified title fails the required literal match. Use another qualifying hit from this search or report blocked if none qualifies. Do not search again.";
+      }
+      return null;
+    }
   }
   if (!available) return "No authorized search receipt is available for this run. Report the access gap if search is unavailable.";
   if (!hits) return "Search returned no results. Report the missing lead as unresolved.";
@@ -70,7 +81,7 @@ export function checkSearchLead(rows: Receipt[], summary: unknown): string | nul
 }
 
 type Scope = {
-  companyId: string; issueId: string; runId: string; lockSources?: boolean;
+  companyId: string; issueId: string; runId: string; description?: string | null; lockSources?: boolean;
 };
 
 async function authorizedReceipts(db: Db, scope: Scope) {
@@ -84,7 +95,7 @@ async function authorizedReceipts(db: Db, scope: Scope) {
 }
 
 export async function searchLeadProblem(db: Db, scope: Scope, summary: unknown) {
-  return checkSearchLead(await authorizedReceipts(db, scope), summary);
+  return checkSearchLead(await authorizedReceipts(db, scope), summary, scope.description);
 }
 
 // Provide shortcuts only for results that already satisfy the normal proof check.
@@ -94,15 +105,13 @@ export async function searchLeadChoices(db: Db, scope: Scope, result: unknown) {
   if (!leads?.length) return [];
   const rows = await authorizedReceipts(db, scope);
   return leads.flatMap(summary => {
-    const row = rows.find(candidate => checkSearchLead([candidate], summary) === null);
+    const row = rows.find(candidate => checkSearchLead([candidate], summary, scope.description) === null);
     if (!row?.resultHash) return [];
     return [{ id: "lead-" + digest(row.id, row.resultHash, summary).slice(0, 12), summary }];
   });
 }
 
-export async function verifiedLeadPresentation(db: Db, scope: {
-  companyId: string; issueId: string; runId: string;
-}, json: unknown) {
+export async function verifiedLeadPresentation(db: Db, scope: Scope, json: unknown) {
   const saved = object(json);
   const result = object(saved.nativeResult);
   if (saved.finalizationPhase !== "committed" || result.reportedWorkDisposition !== "done") return undefined;

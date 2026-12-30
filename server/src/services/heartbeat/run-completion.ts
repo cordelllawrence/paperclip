@@ -1159,7 +1159,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
         );
         const lead = livenessRun.runtimeMode === "native" && issueId && !externalChatPresentationContext &&
           !isConversation(issueContext) && requiresSearchLead(issueContext?.description)
-          ? await verifiedLeadPresentation(db, { companyId: livenessRun.companyId, issueId, runId: livenessRun.id }, persistedResultJson)
+          ? await verifiedLeadPresentation(db, { description: issueContext?.description, companyId: livenessRun.companyId, issueId, runId: livenessRun.id }, persistedResultJson)
           : undefined;
         const resolved = resolveHeartbeatRunResponse({
           verifiedSearchLead: lead,
