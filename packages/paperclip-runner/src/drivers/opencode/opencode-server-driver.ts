@@ -518,6 +518,7 @@ export class OpenCodeServerDriver implements HarnessDriver {
           onRejectedCall: (call, error) => session?.observeRejectedToolCall(call, error),
           onUpstreamServed: (served) => session?.observeUpstreamServed(served),
           currentContract: () => session?.currentContract(),
+          questionAttempt: () => session?.questionAttempt(),
           offerSelection: payload => session?.offerSelection(payload) ?? false,
           expandFinish: args => session?.expandFinish(args) ?? args,
           reportAccepted: () => session?.acceptedTerminalTool() != null,
@@ -736,6 +737,8 @@ class OpenCodeHarnessSession implements HarnessSession {
   #emptyResponseRecovery: { turnId: string; attempt: 1 | 2; priorMessages: Set<string>; responseStarted: boolean; responseFinished: boolean } | null = null;
   #emptyResponseAckTimer: ReturnType<typeof setTimeout> | undefined;
   #interruptedTurnId: string | null = null;
+  #questionCutoffs = 0;
+  #retryQuestion = false;
   #finishDenial?: { turnId: string; reason: string; count: number };
   #capDenials = { turnId: "", key: "", ids: new Set<string>() };
   #pendingToolCalls = 0;
@@ -906,6 +909,24 @@ class OpenCodeHarnessSession implements HarnessSession {
     }
   }
 
+  // Bind late stream notices to the turn that started the request.
+  questionAttempt() {
+    const turnId = this.#activeTurnId;
+    if (!turnId) return;
+    const retry = this.#retryQuestion;
+    this.#retryQuestion = false;
+    return { retry, cutoff: () => {
+      if (this.#activeTurnId !== turnId || this.#interruptedTurnId === turnId || this.#closed || this.#result) return;
+      this.#retryQuestion = true;
+      if (++this.#questionCutoffs < 3 || this.#pendingToolCalls || this.#pendingRuntimeRequests.size) return;
+      this.#liveness.clear(turnId);
+      this.#failStalledTurn(turnId, {
+        code: "opencode_repeated_question_loop", retryAttempts: this.#questionCutoffs, silentMs: 0,
+        message: "Stopped repeated malformed human-input calls. Check the Inbox before requesting the question again.",
+      });
+    } };
+  }
+
   offerSelection(payload: Record<string, unknown>) {
     return !!this.#activeTurnId && this.#searchLeads.offer(payload, this.currentContract().revision);
   }
@@ -1013,6 +1034,8 @@ class OpenCodeHarnessSession implements HarnessSession {
     const turnId = `turn-${randomBytes(12).toString("hex")}`;
     this.#streamingParts.clear();
     this.#activeTurnId = turnId;
+    this.#questionCutoffs = 0;
+    this.#retryQuestion = false;
     this.#runtime.reasoning?.begin(turnId);
     this.#turnStartSourceSeq = this.#sourceSequence;
     this.#terminalBoundaryAligned = false;
@@ -1176,7 +1199,7 @@ class OpenCodeHarnessSession implements HarnessSession {
     }, { turnId });
     this.#settlePendingRuntimeRequestsForTurn(turnId);
     this.#emit("turn.failed", { status: "failed", providerTerminalObserved: false, error: { code: stall.code, message,
-      ...((stall.code === "opencode_repeated_document_rejection" || stall.code === "opencode_repeated_contract_rejection") ? { retryable: false } : {}) } }, { turnId });
+      ...((stall.code === "opencode_repeated_document_rejection" || stall.code === "opencode_repeated_contract_rejection" || stall.code === "opencode_repeated_question_loop") ? { retryable: false } : {}) } }, { turnId });
     this.#terminalTurns.set(turnId, canonicalJson({ status: "failed" }));
     this.#activeTurnId = null;
     void api(this.#fetch, this.#runtime, `/session/${encodeURIComponent(this.#providerSessionId)}/abort`, { method: "POST" }, 3_000).catch(() => undefined);
@@ -2027,6 +2050,10 @@ class OpenCodeHarnessSession implements HarnessSession {
         { turnId, itemId: call.callId },
         stopped ? { toolStop: { source: "dispatch", receipt: stopped.receipt } } : { toolStartedAt },
       );
+      if (tool === "request_human_input" && !failed && !stopped && this.#activeTurnId === turnId) {
+        this.#questionCutoffs = 0;
+        this.#retryQuestion = false;
+      }
       return !failed && !stopped && (tool.startsWith("app_") || tool === "paperclip_call_assigned_tool")
         ? this.#searchLeads.present(this.#runId, response) : response;
     } catch (error) {
@@ -3668,6 +3695,7 @@ async function startRuntime(input: {
   onRejectedCall?: OpenCodeMcpBridgeOptions["onRejectedCall"];
   onUpstreamServed?: (served: UpstreamServed | null) => void;
   reportAccepted: () => boolean;
+  questionAttempt: () => { retry: boolean; cutoff: () => void } | undefined;
   offerSelection: (payload: Record<string, unknown>) => boolean;
   expandFinish: (input: unknown) => unknown;
   currentContract: () => CodexTaskEnvelope["completionContract"] | undefined;
@@ -3793,6 +3821,7 @@ async function startRuntime(input: {
                 {
                   current: input.currentContract,
                   offerSelection: input.offerSelection,
+                  questionAttempt: input.questionAttempt,
                   reportAccepted: input.reportAccepted,
                   onCutoff: reason => input.options.onDiagnostic?.(reason === "question_argument_loop"
                     ? "Stopped malformed human-input arguments after repeated delimiters. No question was submitted by the proxy."

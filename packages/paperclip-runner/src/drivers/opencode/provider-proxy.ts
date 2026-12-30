@@ -540,6 +540,7 @@ export async function startOpenCodeProviderProxy(
     current: () => { revision: string; criteria: readonly { id: string }[] } | undefined;
     reportAccepted?: () => boolean;
     offerSelection?: (payload: Record<string, unknown>) => boolean;
+    questionAttempt?: () => { retry: boolean; cutoff: () => void } | undefined;
     onCutoff?: (reason: StreamCutoff) => void;
   },
 ): Promise<OpenCodeProviderProxy> {
@@ -686,6 +687,21 @@ export async function startOpenCodeProviderProxy(
           + ". Do not invent IDs for subtasks. Omit artifactRef when absent. Return only JSON arguments.";
         body = Buffer.from(JSON.stringify(payload), "utf8");
       }
+      // Narrow only the next model request after a question stream loops.
+      // Never change the bridge validator, add a tool or force a tool call.
+      const question = profile && matched.upstreamSuffix === "/chat/completions" && payload.stream === true &&
+        Array.isArray(payload.tools) && payload.tools.find(tool => tool?.function?.name === "paperclip_request_human_input")?.function;
+      const schema = question?.parameters;
+      const attempt = schema?.properties?.questionOptions?.type === "array" && Array.isArray(schema.required) &&
+        schema.properties.interactionKind?.enum?.includes("questions") && (!payload.tool_choice || payload.tool_choice === "auto")
+        ? completion?.questionAttempt?.() : undefined;
+      if (attempt?.retry) {
+        delete schema.properties.payload;
+        schema.properties.interactionKind = { type: "string", enum: ["questions"] };
+        schema.required = [...new Set([...schema.required, "questionOptions"])];
+        question.description = "Previous question JSON failed. Only for one required question. Use prompt and questionOptions with unique labels or [] for text. Omit payload. Set continuationPolicy to wake_assignee when work must resume after the answer. Never use for approvals.";
+        body = Buffer.from(JSON.stringify(payload), "utf8");
+      }
       // Keep OpenCode's unreadable-media notice attributed to the tool result.
       if (matched.rewriteUnsupportedToolMedia && attributeUnsupportedToolMedia(payload)) {
         body = Buffer.from(JSON.stringify(payload), "utf8");
@@ -740,6 +756,7 @@ export async function startOpenCodeProviderProxy(
           && status === 200 && !headers["content-encoding"] && /^text\/event-stream\b/i.test(headers["content-type"] ?? "")
           ? guardFinishStream(upstream, reason => {
               cutoff = true;
+              if (reason === "question_argument_loop") attempt?.cutoff();
               try { completion?.onCutoff?.(reason); } catch { /* Telemetry is optional. */ }
             }) : upstream;
         if (onServed && status >= 200 && status < 300) {
