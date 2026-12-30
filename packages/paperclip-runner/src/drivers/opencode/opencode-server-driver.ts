@@ -1,3 +1,4 @@
+import { SearchLeadChoices } from "./search-lead-choices.js";
 import { modelProfile } from "./model-profile.js";
 import { OPENCODE_TOOL_CATALOG } from "./tool-catalog.js";
 import { OPENROUTER_ATTRIBUTION_HEADERS } from "../openrouter-attribution.js";
@@ -627,6 +628,7 @@ class OpenCodeHarnessSession implements HarnessSession {
   readonly #runtime: OpenCodeRuntime;
   readonly #fetch: typeof globalThis.fetch;
   #runId: string;
+  #searchLeads = new SearchLeadChoices();
   readonly #normalizedSessionId: string;
   readonly #providerSessionId: string;
   readonly #workingDirectory: string;
@@ -914,6 +916,7 @@ class OpenCodeHarnessSession implements HarnessSession {
     if (contract !== undefined && (!contract.revision.trim() || contract.criterionIds.length === 0
       || contract.criterionIds.some((id) => typeof id !== "string" || !id.trim())))
       throw new Error("opencode_run_attach_invalid");
+    if (input.runId !== this.#runId) this.#searchLeads = new SearchLeadChoices();
     this.#runId = input.runId;
     // A retained process serves later runs. Each run's finish claim must name
     // that run's own contract revision, not the first run's.
@@ -1856,7 +1859,7 @@ class OpenCodeHarnessSession implements HarnessSession {
           }) : undefined);
         if (this.#closed || this.#activeTurnId !== turnId)
           throw new Error("The turn ended while resolving completion");
-        const validation = validatePrpStructuredRunResult(completionInput);
+        const validation = validatePrpStructuredRunResult(this.#searchLeads.expand(completionInput));
         if (!validation.ok) throw new Error("Invalid semantic result");
         if (
           (tool === PRP_BLOCK_TOOL_NAME &&
@@ -1884,6 +1887,7 @@ class OpenCodeHarnessSession implements HarnessSession {
           // Emitting a bad result here kills runnerd's strict outer validation.
           throw new Error(`Semantic result criteria must contain exactly these criterionIds, once each: ${JSON.stringify(expectedIds)}. Keep contractRevision ${JSON.stringify(this.#taskEnvelope.completionContract.revision)}.`);
         }
+        if (!acceptedTool) this.#searchLeads.checkBlocker(validation.result);
         const fingerprint = canonicalJson(validation.result);
         if (this.#resultFingerprint && this.#resultFingerprint !== fingerprint)
           throw new Error(prpSemanticResultConflictMessage(this.#result));
@@ -2010,7 +2014,8 @@ class OpenCodeHarnessSession implements HarnessSession {
         { turnId, itemId: call.callId },
         stopped ? { toolStop: { source: "dispatch", receipt: stopped.receipt } } : { toolStartedAt },
       );
-      return response;
+      return !failed && !stopped && (tool.startsWith("app_") || tool === "paperclip_call_assigned_tool")
+        ? this.#searchLeads.present(this.#runId, response) : response;
     } catch (error) {
       this.#emit(
         "item.completed",

@@ -1,3 +1,4 @@
+import { requiresSearchLead, searchLeadChoices } from "../search-lead-evidence.js";
 import { findResources, resolveTaskIdentifier } from "./resource-discovery.js";
 import { organizationalRouting } from "../organizational-routing.js";
 import { issueThreadInteractionAttentionAgentAllowed } from "../issue-thread-interaction-resolution.js";
@@ -1256,6 +1257,14 @@ export class PaperclipRunnerToolAuthority {
           throw new Error("Connection instructions changed. A continuation with updated instructions is queued. Finish independent work, then yield.");
         }
         throw formatAssignedToolGatewayError(error);
+      }
+      if (result && typeof result === "object" && !Array.isArray(result)) {
+        const { paperclipLeadChoices: _reserved, ...payload } = record(result);
+        const choices = requiresSearchLead(current.issue.description) ? await searchLeadChoices(this.db, {
+          companyId: current.run.companyId, issueId: current.issue.id, runId: current.run.id,
+        }, payload) : [];
+        if (choices.length) result = { paperclipLeadChoices: { runId: current.run.id, choices }, ...payload };
+        else if (Object.hasOwn(record(result), "paperclipLeadChoices")) result = payload;
       }
       return captureRunnerToolResult(result, this.#responseCaptureIo("runner.assigned_tool"), this.binding.assignedToolResultPresentation);
     }

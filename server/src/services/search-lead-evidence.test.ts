@@ -6,7 +6,7 @@ import { startRecoveryPostgres } from "../__tests__/helpers/recovery-postgres.js
 import { resolveHeartbeatRunResponse } from "./heartbeat-run-summary.js";
 import { validateToolContent } from "./tool-content-guards.js";
 import { validateNativeDeliverableEvidence } from "./native-runtime/native-deliverable-feedback.js";
-import { checkSearchLead, searchReceipt, verifiedLeadPresentation } from "./search-lead-evidence.js";
+import { checkSearchLead, searchLeadChoices, searchReceipt, verifiedLeadPresentation } from "./search-lead-evidence.js";
 
 const connection = randomUUID(), id = randomUUID();
 const hits = [{ title: "First", url: "https://example.org/one" }, { title: "Second", url: "https://example.org/two" }];
@@ -55,7 +55,16 @@ describe("search lead provenance", () => {
     await validateNativeDeliverableEvidence(db, scope, { reportedWorkDisposition: "blocked" });
     await db.insert(toolInvocations).values({ ...await receipt(), companyId, agentId, issueId, runId,
       toolName: "search", connectionId: connection, riskLevel: "read", policyDecision: "allow", status: "succeeded" });
+    const response = { content: JSON.stringify({ status: "ok", results: hits }), data: { isError: false } };
+    const choices = await searchLeadChoices(db, scope, response);
+    expect(choices).toHaveLength(2);
+    expect(choices[0]).toEqual({ id: expect.stringMatching(/^lead-[a-f0-9]{12}$/), summary: lead });
+    expect(choices[1]?.id).not.toBe(choices[0]?.id);
+    expect(await searchLeadChoices(db, scope, { ...response, data: { isError: true } })).toEqual([]);
+    expect(await searchLeadChoices(db, scope, { ...response, content: response.content.replace("First", "Fake") })).toEqual([choices[1]]);
+    await expect(validateNativeDeliverableEvidence(db, scope, { ...result, summary: choices[0]!.id })).rejects.toThrow("without searching");
     for (const key of ["companyId", "issueId", "runId"]) {
+      expect(await searchLeadChoices(db, { ...scope, [key]: randomUUID() }, response)).toEqual([]);
       await expect(validateNativeDeliverableEvidence(db, { ...scope, [key]: randomUUID() }, result)).rejects.toThrow("available");
     }
     await expect(validateNativeDeliverableEvidence(db, scope, { ...result, summary: "Invented" })).rejects.toThrow("without searching");
@@ -66,6 +75,7 @@ describe("search lead provenance", () => {
       finalAgentMessage: { text: "Official https://invented.example/", channel: "final", sourceEventId: null } });
     expect((await present()).text).toBe(lead);
     await db.update(toolInvocations).set({ policyDecision: "deny" }).where(eq(toolInvocations.id, id));
+    expect(await searchLeadChoices(db, scope, response)).toEqual([]);
     expect((await present()).text).toBeNull();
   });
 });

@@ -25,23 +25,29 @@ export function searchReceipt(summary: ToolRedactedValueSummary, id: string, con
   audit: unknown): ToolRedactedValueSummary {
   if (!connection || !connections().includes(connection) || !summary.sha256 ||
       summary.contentDeletedAt || summary.redactedFields?.length) return summary;
+  const leads = eligibleLeads(audit);
+  if (!leads) return summary;
+  const hash = summary.sha256;
+  return { ...summary, searchLeadHashesV1: leads.map(lead => digest(id, hash, lead)) };
+}
+
+function eligibleLeads(audit: unknown) {
   const result = object(audit);
-  if (object(result.data).isError !== false || result.error || typeof result.content !== "string" || result.content.length > 16384) return summary;
+  if (object(result.data).isError !== false || result.error || typeof result.content !== "string" || result.content.length > 16384) return null;
   let payload;
-  try { payload = object(JSON.parse(result.content)); } catch { return summary; }
+  try { payload = object(JSON.parse(result.content)); } catch { return null; }
   if (!Array.isArray(payload.results) || payload.results.length > 10 ||
-      payload.status !== (payload.results.length ? "ok" : "no_results")) return summary;
-  const hashes: string[] = [];
+      payload.status !== (payload.results.length ? "ok" : "no_results")) return null;
+  const leads: string[] = [];
   for (const hit of payload.results) {
     const { title, url } = object(hit);
     if (typeof title !== "string" || !title.trim() || title.length > 200 || /[\p{Cc}<>\[\]]|https?:\/\//iu.test(title) ||
         typeof url !== "string" || url.length > 512 || /[\s<>]/u.test(url) || !URL.canParse(url)) continue;
     const link = new URL(url);
     if (!["https:", "http:"].includes(link.protocol) || link.username || link.password || link.href !== url) continue;
-    hashes.push(digest(id, summary.sha256, "Unverified search lead\n" + title.trim() + "\n" + url));
+    leads.push("Unverified search lead\n" + title.trim() + "\n" + url);
   }
-  if (!hashes.length && payload.results.length) return summary;
-  return { ...summary, searchLeadHashesV1: hashes };
+  return leads.length || !payload.results.length ? leads : null;
 }
 
 type Receipt = Pick<typeof calls.$inferSelect, "id" | "resultHash" | "resultSummary">;
@@ -63,16 +69,35 @@ export function checkSearchLead(rows: Receipt[], summary: unknown): string | nul
   return 'Use an existing result without searching again. Set the finish summary to exactly three lines: "Unverified search lead", the exact title, then the exact URL from the same hit.';
 }
 
-export async function searchLeadProblem(db: Db, scope: {
+type Scope = {
   companyId: string; issueId: string; runId: string; lockSources?: boolean;
-}, summary: unknown) {
+};
+
+async function authorizedReceipts(db: Db, scope: Scope) {
   const allowed = connections();
-  if (!allowed.length) return checkSearchLead([], summary);
+  if (!allowed.length) return [];
   const query = db.select({ id: calls.id, resultHash: calls.resultHash, resultSummary: calls.resultSummary })
     .from(calls).where(and(eq(calls.companyId, scope.companyId), eq(calls.issueId, scope.issueId),
       eq(calls.runId, scope.runId), inArray(calls.connectionId, allowed), eq(calls.status, "succeeded"),
       eq(calls.policyDecision, "allow"), eq(calls.riskLevel, "read")));
-  return checkSearchLead(await (scope.lockSources ? query.for("share") : query), summary);
+  return scope.lockSources ? query.for("share") : query;
+}
+
+export async function searchLeadProblem(db: Db, scope: Scope, summary: unknown) {
+  return checkSearchLead(await authorizedReceipts(db, scope), summary);
+}
+
+// Provide shortcuts only for results that already satisfy the normal proof check.
+// The Runner expands the choice before submission. Validation never accepts IDs.
+export async function searchLeadChoices(db: Db, scope: Scope, result: unknown) {
+  const leads = eligibleLeads(result);
+  if (!leads?.length) return [];
+  const rows = await authorizedReceipts(db, scope);
+  return leads.flatMap(summary => {
+    const row = rows.find(candidate => checkSearchLead([candidate], summary) === null);
+    if (!row?.resultHash) return [];
+    return [{ id: "lead-" + digest(row.id, row.resultHash, summary).slice(0, 12), summary }];
+  });
 }
 
 export async function verifiedLeadPresentation(db: Db, scope: {

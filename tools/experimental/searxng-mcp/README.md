@@ -87,6 +87,14 @@ both leave this requirement unresolved. Redacted or deleted results cannot
 support completion. Use trusted search connections that return the JSON
 shape shown by this server. An allowed connection can supply false data.
 
+With the integrated OpenCode Runner, an eligible result can include a short
+selection ID. Pass that ID alone as the done summary. The Runner expands it
+to the three lines before the server checks the receipt. IDs are temporary
+and scoped to the current run. After a restart use the exact three lines if
+the ID is unavailable. A search-related system or external blocker may
+receive one reminder to use existing results. If none fits, explain why
+and report the blocker again. Other clients can keep using the three lines.
+
 A match confirms what search returned. It says nothing about the page's
 accuracy, official status or relevance. This check covers the native finish
 summary and ordinary automatic task reply. It does not moderate manually
