@@ -4,25 +4,34 @@ import type { LocalDecisionModes, LocalDecisionSettings } from "@paperclipai/sha
 import { decisionModelsApi, type DecisionSettingsResponse } from "@/api/decision-models";
 import { Button } from "@/components/ui/button";
 
+function sameModes(a: LocalDecisionModes, b: LocalDecisionModes) {
+  return a.localChatMode === b.localChatMode && a.localAdviceMode === b.localAdviceMode;
+}
+
 export function LocalDecisionPanel({ companyId, settings }: { companyId: string; settings: LocalDecisionSettings }) {
   const client = useQueryClient();
-  const [draft, setDraft] = useState<LocalDecisionModes>({
-    localChatMode: settings.localChatMode, localAdviceMode: settings.localAdviceMode,
-  });
+  const [edit, setEdit] = useState<{ base: LocalDecisionModes; modes: LocalDecisionModes } | null>(null);
+  const draft = edit && sameModes(edit.base, settings) ? edit.modes : { localChatMode: settings.localChatMode, localAdviceMode: settings.localAdviceMode };
   const save = useMutation({
     mutationFn: (modes: LocalDecisionModes) => decisionModelsApi.updateLocal(companyId, modes),
-    onSuccess: local => client.setQueryData<DecisionSettingsResponse>(["decision-model", companyId],
-      current => current && { ...current, local }),
+    onSuccess: local => {
+      client.setQueryData<DecisionSettingsResponse>(["decision-model", companyId], current => current && { ...current, local });
+      setEdit(null);
+    },
   });
   const test = useMutation({ mutationFn: () => decisionModelsApi.testLocal(companyId) });
   const pending = save.isPending || test.isPending;
-  const dirty = draft.localChatMode !== settings.localChatMode || draft.localAdviceMode !== settings.localAdviceMode;
+  const dirty = !sameModes(draft, settings);
   function selector(key: keyof LocalDecisionModes, label: string, ready: boolean) {
     return <label className="flex flex-wrap items-center justify-between gap-2 text-sm">
       {label}
       <select className="rounded-md border bg-background px-2 py-1.5" value={draft[key]}
         disabled={pending || (!ready && draft[key] === "disabled" && settings[key] === "disabled")}
-        onChange={event => setDraft({ ...draft, [key]: event.target.value })}>
+        onChange={event => {
+          save.reset();
+          const next = { ...draft, [key]: event.target.value };
+          setEdit(sameModes(next, settings) ? null : { base: settings, modes: next });
+        }}>
         <option value="disabled">Off</option>
         <option value="shadow" disabled={!ready}>Shadow</option>
         <option value="enforced" disabled={!ready}>Apply</option>
@@ -44,7 +53,7 @@ export function LocalDecisionPanel({ companyId, settings }: { companyId: string;
       {dirty && <Button size="sm" disabled={pending} onClick={() => save.mutate(draft)}>Save local settings</Button>}
     </div>
     {save.isError && <p role="alert">Could not save local settings.</p>}
-    {save.isSuccess && !dirty && <p role="status">Local settings saved.</p>}
+    {save.isSuccess && !dirty && sameModes(save.data, settings) && <p role="status">Local settings saved.</p>}
     {test.isPending && <p role="status">Testing with sample data…</p>}
     {test.data?.ok && <p role="status">The local model answered all three sample questions.</p>}
     {(test.isError || test.data?.ok === false) && <p role="alert">The local model did not return a valid response. Check the server configuration.</p>}

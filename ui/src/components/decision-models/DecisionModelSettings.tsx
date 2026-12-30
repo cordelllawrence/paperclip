@@ -123,7 +123,7 @@ export function DecisionModelSettingsSection({ companyId }: { companyId: string 
       error={save.error ? describeError(save.error).body : testError ? describeError(testError).body : undefined}
       result={test.variables === settingsRevision ? test.data : null} newlyConnectedId={newlyConnectedId}
       onSave={value => save.mutate(value)} onTest={() => test.mutate(settingsRevision)} onAdd={() => { setProvider(null); setAdding(true); }} />
-    {query.data.local && <LocalDecisionPanel key={JSON.stringify([companyId, query.data.local])}
+    {query.data.local && <LocalDecisionPanel key={JSON.stringify([companyId, query.data.local.localModel, query.data.local.chatConfigured, query.data.local.adviceConfigured])}
       companyId={companyId} settings={query.data.local} />}
     <Dialog open={adding} onOpenChange={setAdding}>
       <DialogContent className="sm:max-w-2xl max-h-(--sz-85vh) overflow-y-auto">
