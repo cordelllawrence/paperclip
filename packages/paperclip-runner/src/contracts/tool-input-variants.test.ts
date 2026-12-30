@@ -1,3 +1,4 @@
+import { parsePaperclipQuestionSet } from "./question-set.js";
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { describe, expect, test } from "vitest";
@@ -67,12 +68,23 @@ test("rejections name what is wrong and how to send it", () => {
   expect(toolInputVariantError("paperclip_finish", { ...report, reportedWorkDisposition: "done" })).toBeNull();
 });
 
-test("the questions correction suggests a payload that is admitted", () => {
-  const input = { ...ask, payload: structuredClone(QUESTIONS_PAYLOAD_EXAMPLE) };
+test.each(["single_select", "multi_select", "text"])("question repair supports %s", answerMode => {
+  const message = toolInputVariantError("request_human_input", { ...ask, payload: { version: 1 } })!;
+  expect(message).toContain(answerMode);
+  expect(message).toContain("text and omit options");
+  expect(message).toContain(JSON.stringify(QUESTIONS_PAYLOAD_EXAMPLE));
+  const payload = structuredClone(QUESTIONS_PAYLOAD_EXAMPLE);
+  const question = payload.questionSet.questions[0]!;
+  expect(question.answerMode).toBe("single_select");
+  question.answerMode = answerMode;
+  if (answerMode === "text") Reflect.deleteProperty(question, "options");
+  const input = { ...ask, payload };
   expect(ajv.compile(current("request_human_input") as Record<string, unknown>)(input)).toBe(true);
   expect(ajv.compile(previous.tools.request_human_input!)(input)).toBe(true);
   expect(toolInputVariantError("request_human_input", input)).toBeNull();
-  expect(toolInputVariantError("request_human_input", { ...ask, payload: { version: 1 } })).toContain(JSON.stringify(QUESTIONS_PAYLOAD_EXAMPLE));
+  const parsed = parsePaperclipQuestionSet(payload.questionSet).questions[0]!;
+  expect(parsed.answerMode).toBe(answerMode);
+  expect(parsed.options?.map(option => option.id)).toEqual(answerMode === "text" ? undefined : ["a", "b"]);
 });
 
 // Every JSON object embedded in a message, found by balanced braces.

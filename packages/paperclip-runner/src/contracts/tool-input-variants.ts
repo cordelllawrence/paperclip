@@ -14,7 +14,13 @@ const record = (value: unknown): Input | null =>
 
 /** Copyable payload shown in the correction; tests check that it is admitted. */
 export const QUESTIONS_PAYLOAD_EXAMPLE = Object.freeze({
-  questionSet: { schema: "paperclip.question_set.v1", questions: [{ id: "<id>", prompt: "<question>", required: true, answerMode: "text" }] },
+  questionSet: {
+    schema: "paperclip.question_set.v1",
+    questions: [{
+      id: "q1", prompt: "<question>", required: true, answerMode: "single_select",
+      options: [{ id: "a", label: "<first choice>" }, { id: "b", label: "<second choice>" }],
+    }],
+  },
 });
 
 /**
@@ -40,7 +46,12 @@ function requestHumanInput(input: Input): string[] {
   if (input.interactionKind !== "questions") return [];
   const payload = record(input.payload);
   if (payload && (has(payload, "questionSet") || has(payload, "questions"))) return [];
-  return [`interactionKind: "questions" requires payload.questionSet: send payload: ${JSON.stringify(QUESTIONS_PAYLOAD_EXAMPLE)}${payload ? ", alongside the payload fields you already sent" : ""}.`];
+  return [
+    'interactionKind: "questions" requires payload.questionSet. ' +
+    'For one choice use single_select. Keep all offered choices as options with unique IDs and their actual labels. ' +
+    'For multiple allowed selections use multi_select. For open-ended answers use text and omit options. ' +
+    `Send payload${payload ? " preserving existing fields" : ""} using this structure: ${JSON.stringify(QUESTIONS_PAYLOAD_EXAMPLE)}`,
+  ];
 }
 
 function finish(input: Input): string[] {

@@ -168,7 +168,7 @@ export async function startOpenCodeMcpBridge(
       simpleTaskQuestions = true;
       return {
         ...tool,
-        description: "For one question use interactionKind questions and questionOptions instead of payload. " + (tool.description ?? ""),
+        description: "For one required question use interactionKind questions. For a single choice put all offered labels in questionOptions. Use [] for open text. For multiple selections use payload.questionSet with multi_select and omit questionOptions. " + (tool.description ?? ""),
         inputSchema: { ...inputSchema, properties: { ...inputSchema.properties, questionOptions: {
           type: "array", maxItems: 128, items: { type: "string", minLength: 1, maxLength: 1000 },
           description: "Use prompt as the question. Supply unique labels for a single choice or [] for free text. Omit payload.",
