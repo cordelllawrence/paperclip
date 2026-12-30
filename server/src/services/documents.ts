@@ -1,3 +1,4 @@
+import { confirmationOnly, confirmationInstructions } from "./confirmation-policy.js";
 import { assertAgentInteraction } from "./agent-interaction-policy.js";
 import { notifyIssueRecovery, notifyIssueGraphRecovery } from "./issue-recovery-notifications.js";
 import { randomUUID } from "node:crypto";
@@ -403,6 +404,7 @@ export function documentService(db: Db) {
           id: issues.id,
           companyId: issues.companyId,
           projectId: issues.projectId,
+          description: issues.description,
           executionPolicy: issues.executionPolicy,
           createdByUserId: issues.createdByUserId,
           responsibleUserId: issues.responsibleUserId,
@@ -411,6 +413,10 @@ export function documentService(db: Db) {
         .where(eq(issues.id, input.issueId))
         .then((rows) => rows[0] ?? null);
       if (!issue) throw notFound("Issue not found");
+
+      if (input.createdByAgentId && confirmationOnly(issue.description) && !isSystemIssueDocumentKey(key)) {
+        throw unprocessable(confirmationInstructions);
+      }
 
       const maxAttempts = input.lockedDocumentStrategy === "create_new_document" ? 3 : 1;
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {

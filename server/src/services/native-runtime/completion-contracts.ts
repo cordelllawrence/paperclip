@@ -1,3 +1,4 @@
+import { confirmationOnly, confirmationInstructions } from "../confirmation-policy.js";
 import { createHash } from "node:crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
 
@@ -129,7 +130,8 @@ export function buildNativeCompletionContract(
           })),
           ...(humanResponseId ? [{
             id: "human_response",
-            requirement: `Apply the server-verified humanResponses entry with id ${JSON.stringify(humanResponseId)} in the supplied current request context, within its question or decision scope and subject to later user direction.`,
+            requirement: `Apply the server-verified humanResponses entry with id ${JSON.stringify(humanResponseId)} in the supplied current request context, within its question or decision scope and subject to later user direction.` +
+              (confirmationOnly(issue.description) ? " " + confirmationInstructions : ""),
           }] : []),
         ]
       : [

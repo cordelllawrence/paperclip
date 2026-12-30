@@ -1,3 +1,5 @@
+import { confirmationOnly } from "../confirmation-policy.js";
+import { verifiedConfirmation } from "../confirmation-evidence.js";
 import { requiresSearchLead, verifiedLeadPresentation } from "../search-lead-evidence.js";
 import { preserveAcceptedRunUsageProjectionSql } from "../usage-receipts.js";
 import { isContextCompactionRun } from "../context-compaction.js";
@@ -1157,12 +1159,17 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
           livenessRun.contextSnapshot,
           externalChatPresentationAuthorization === CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON,
         );
+        const confirmation = livenessRun.runtimeMode === "native" && issueId && !externalChatPresentationContext &&
+          !isConversation(issueContext) && confirmationOnly(issueContext?.description)
+          ? await verifiedConfirmation(db, { companyId: livenessRun.companyId, issueId, runId: livenessRun.id }, persistedResultJson)
+          : undefined;
         const lead = livenessRun.runtimeMode === "native" && issueId && !externalChatPresentationContext &&
           !isConversation(issueContext) && requiresSearchLead(issueContext?.description)
           ? await verifiedLeadPresentation(db, { description: issueContext?.description, companyId: livenessRun.companyId, issueId, runId: livenessRun.id }, persistedResultJson)
           : undefined;
         const resolved = resolveHeartbeatRunResponse({
           verifiedSearchLead: lead,
+          verifiedConfirmation: confirmation,
           resultJson: persistedResultJson,
           interactionOwnsResponse: Boolean(issueId && readAcceptedTaskContinuationSummary(persistedResultJson) &&
             await hasChatRunOwnedProviderInteraction(db, { companyId: livenessRun.companyId, issueId, runId: livenessRun.id })),

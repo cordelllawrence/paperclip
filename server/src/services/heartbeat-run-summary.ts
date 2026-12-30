@@ -495,6 +495,7 @@ function decision(
  */
 export function resolveHeartbeatRunResponse(input: {
   /** Server-verified task response. Null suppresses publication when the receipt is gone. */
+  verifiedConfirmation?: string | null;
   verifiedSearchLead?: string | null;
   resultJson: Record<string, unknown> | null | undefined;
   /** Server-owned conversation finalization, after normal governance checks. */
@@ -537,14 +538,17 @@ export function resolveHeartbeatRunResponse(input: {
       }),
     };
   }
-  if (input.verifiedSearchLead !== undefined && !input.interactionOwnsResponse) {
-    const text = input.verifiedSearchLead;
+  const confirming = input.verifiedConfirmation !== undefined;
+  const verified = confirming ? input.verifiedConfirmation : input.verifiedSearchLead;
+  if (verified !== undefined && !input.interactionOwnsResponse) {
+    const text = verified;
     const existing = input.existingComment;
     const reuse = text && existing?.body === text;
     return { text, decision: decision(text ? "semantic_result_summary" : "none", {
       commentAction: !text ? "none" : reuse ? "reuse" : "create",
       ...(reuse ? { commentId: existing.id } : {}),
-      reasonCodes: [text ? "verified_search_lead" : "search_receipt_unavailable"],
+      reasonCodes: confirming ? [text ? "verified_confirmation" : "confirmation_unavailable"]
+        : [text ? "verified_search_lead" : "search_receipt_unavailable"],
     }) };
   }
   const rawFinalAgentText = readCommentText(input.finalAgentMessage?.text);

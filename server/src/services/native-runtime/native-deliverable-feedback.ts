@@ -1,3 +1,5 @@
+import { confirmationOnly, confirmationInstructions } from "../confirmation-policy.js";
+import { selectedConfirmation } from "../confirmation-evidence.js";
 import { requiresSearchLead, searchLeadProblem } from "../search-lead-evidence.js";
 import { NativePullRequestCompletionError, nativePullRequestCompletionKey, nativePullRequestCompletionReferences, verifyNativePullRequestCompletion } from "./native-pull-request-completion.js";
 import { and, eq } from "drizzle-orm";
@@ -369,6 +371,13 @@ export async function validateNativeDeliverableEvidence(
 ): Promise<void> {
   const evidence = publicationEvidence(result);
   if (!binding.authoritativeDone && evidence.disposition !== "done") return;
+  if (confirmationOnly(binding.description)) {
+    const expected = await selectedConfirmation(db, binding);
+    if (!expected) throw new NativeDeliverableEvidenceError("A verified board answer with one plain-text option is required.");
+    if (record(result).summary !== expected || evidence.artifacts.length) {
+      throw new NativeDeliverableEvidenceError(confirmationInstructions + " Expected summary: " + expected);
+    }
+  }
   if (requiresSearchLead(binding.description)) {
     const problem = await searchLeadProblem(db, binding, record(result).summary);
     if (problem) throw new NativeDeliverableEvidenceError(problem);
