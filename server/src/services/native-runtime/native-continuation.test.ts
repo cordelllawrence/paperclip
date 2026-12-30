@@ -37,3 +37,37 @@ it("measures the resume delta as the runner command serializes it", () => {
   expect(Buffer.byteLength(JSON.stringify(quoted))).toBeLessThan(NATIVE_CONTINUATION_PROMPT_MAX_BYTES);
   expect(prompt(quoted)).toBeNull();
 });
+
+it("restates the current brief only for the verified answer without replaying history", () => {
+  const brief = "Confirm the selection in one sentence. Do not draft the announcement.";
+  const answer = { id: "answer", kind: "ask_user_questions", status: "answered",
+    resolvedByUserId: "board", resolvedAt: "2026-09-17T00:01:00Z",
+    result: { answers: [{ questionId: "audience", optionIds: ["option-1"] }] } };
+  const resume = (description: string, previous = description, interactionId: string | null = "answer") =>
+    buildNativeContinuationPrompt({
+      previousRunId: "run-1",
+      issue: { title: "Confirm audience", description },
+      previousIssue: { title: "Confirm audience", description: previous },
+      wakePayload: {
+        reason: "issue_commented", issue: { id: "issue-1" }, interactionId,
+        executionContinuation: {
+          version: 1, companyId: "company-1", issueId: "issue-1", objective: "Old objective",
+          trigger: { reason: "issue_commented", interactionId, sourceRunId: "run-1" },
+          originCommentIds: [], messages: [message("old", "Earlier message")],
+          resumeDelta: { baseRunId: "run-1", messages: [] },
+          humanResponses: [answer], interactionOutcomes: [], completedWork: "Old summary", unresolvedInteractionIds: [],
+          coverage: { kind: "full_task_history", throughCommentId: "old", summaryThroughCommentId: null },
+        },
+      },
+    });
+  const delta = JSON.parse(resume(brief)!);
+  expect(delta).toEqual({ messages: [], humanResponses: [answer],
+    taskScope: { title: "Confirm audience", description: brief, guidance: expect.stringContaining("only to its question") } });
+  const changed = resume(brief, "Superseded instructions")!;
+  expect(JSON.parse(changed).taskChanges.description).toBe(brief);
+  expect(changed.split(brief)).toHaveLength(2);
+  expect(changed).not.toContain("Superseded");
+  expect(resume(brief, brief, "different")).toBeNull();
+  expect(resume("界".repeat(2000))).toBeNull();
+  expect(JSON.parse(prompt([message("new", "Continue")])!)).not.toHaveProperty("taskScope");
+});

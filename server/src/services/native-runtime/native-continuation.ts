@@ -1,6 +1,6 @@
 import { isPaperclipExternalChatContractTurn, normalizePaperclipWakePayload, PAPERCLIP_EARLIER_READ_COMMENT_NOTE } from "@paperclipai/adapter-utils/server-utils";
 
-/** Only new, authorized events belong in an already retained provider conversation.
+/** Send new, authorized events and a scoped brief reminder for answered task questions.
  * Full bootstrap input is kept separately for an actual provider resume failure.
  */
 /** Above this size a resumed turn falls back to the bounded bootstrap prompt. */
@@ -65,7 +65,21 @@ export function buildNativeContinuationPrompt(input: {
   const humanResponses = (continuation?.humanResponses ?? []).filter((answer) => answer.id === wake.interactionId);
   // Do not substitute an unverified interaction outcome for an authorized answer.
   if (wake.interactionId && humanResponses.length === 0) return null;
+  // An option ID alone can lose the requested deliverable after compaction.
+  // Repeat only unchanged task fields, never old comments or generated summaries.
+  const answeredQuestion = !externalChat && humanResponses.some(
+    answer => answer.kind === "ask_user_questions" && answer.status === "answered",
+  );
+  const taskScope = answeredQuestion ? {
+    ...("title" in taskChanges ? {} : { title: input.issue.title }),
+    ...("description" in taskChanges ? {} : { description: input.issue.description }),
+    guidance: "Use the current task brief and any later user changes. Apply the answer only to its question. " +
+      "Keep the requested deliverable, exclusions and approval gates. Clarification alone does not authorize additional work.",
+  } : undefined;
+  // Use the existing bounded bootstrap rather than clipping a constraint.
+  if (taskScope && Buffer.byteLength(JSON.stringify(taskScope), "utf8") > 4096) return null;
   const events = {
+    ...(taskScope ? { taskScope } : {}),
     ...(wake.githubReviewConfigurations.some((config) => !input.previousGitHubReviewConfigurationKeys?.includes(config.key))
       ? { reviewConfigurations: wake.githubReviewConfigurations.filter((config) => !input.previousGitHubReviewConfigurationKeys?.includes(config.key)) }
       : {}),
