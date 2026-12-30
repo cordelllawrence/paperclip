@@ -84,7 +84,8 @@ import {
 } from "../low-trust-privacy.js";
 import { sendAgentChatMessage } from "../agent-chat-messages.js";
 import { ToolGatewayHttpError } from "../tool-gateway.js";
-import { formatAssignedToolGatewayError, type createAssignedMcpTools } from "./assigned-mcp-tools.js";
+import { AssignedCapabilityEvidence } from "./assigned-capability-evidence.js";
+import { CALL_TOOL, SEARCH_TOOL, formatAssignedToolGatewayError, type createAssignedMcpTools } from "./assigned-mcp-tools.js";
 import { CLAUDE_RUNNER_TOOL_RESULT_MAX_BYTES, captureRunnerToolResult, fitRunnerToolResultPage, READ_TOOL_RESULT, READ_TOOL_RESULT_DEFINITION, readToolResultSchema, RUNNER_TOOL_RESULT_MAX_BYTES } from "./runner-tool-results.js";
 import { assertAssignableAgent } from "../agent-assignability.js";
 import { approvalReadSqlCondition, canActorReadApproval, authorizationService, authorizationServiceWithRetainedRows, issueReadPrivacySelection, issueReadSqlCondition, type AuthorizationActor } from "../authorization.js";
@@ -533,6 +534,7 @@ type ContextAccessSource = {
 };
 
 export class PaperclipRunnerToolAuthority {
+  readonly assignedEvidence = new AssignedCapabilityEvidence();
   #taskAttachmentCache = new TaskAttachmentReadCache();
   #skillLibraryCache = new SkillLibraryReadCache();
   #scriptAbortController = new AbortController();
@@ -823,6 +825,8 @@ export class PaperclipRunnerToolAuthority {
     const all = [...connectionTools, ...assignedTools, ...definitions]
       .filter(tool => workMode !== "skill_test" || nativeSkillTestToolAllowed(String(tool.name)));
     const visible = this.binding.museRuntime ? all.filter(definition => MUSE_NATIVE_OPERATIONS.has(String(definition.name))) : all;
+    this.assignedEvidence.offer(assignedTools.filter(tool => visible.includes(tool) &&
+      tool.name !== CALL_TOOL && tool.name !== SEARCH_TOOL).map(tool => String(tool.name)));
     if (!scriptPreview || this.binding.assignedMcpTools?.hasCustomByteBudget) return visible;
     // Keep the original catalog when a preview would displace a tool or exceed the attach budget.
     if (scriptDefinition && visible.includes(scriptDefinition)) {
@@ -1237,12 +1241,17 @@ export class PaperclipRunnerToolAuthority {
     }
     if (this.binding.assignedMcpTools?.has(call.tool)) {
       const current = await this.#boundContext({ tool: call.tool });
+      const assigned = this.binding.assignedMcpTools;
+      const args = record(call.arguments);
+      const discovery = call.tool === SEARCH_TOOL;
+      const operation = call.tool === CALL_TOOL ? args.name : call.tool;
+      const settle = !discovery && typeof operation === "string"
+        ? this.assignedEvidence.start(assigned.directNameForEvidence?.(operation) ?? operation) : undefined;
       let result: unknown;
       try {
         const researchConnections = process.env.PAPERCLIP_EXTERNAL_FETCH_CONNECTION_IDS?.split(",")
           .map(id => id.trim()).filter(Boolean);
         const mode = current.issue.workMode as "standard" | "planning" | "ask";
-        const assigned = this.binding.assignedMcpTools;
         result = researchConnections?.length
           ? await assigned.execute(call, mode, async connectionId => {
               if (connectionId && researchConnections.includes(connectionId)) {
@@ -1251,6 +1260,11 @@ export class PaperclipRunnerToolAuthority {
             })
           : await assigned.execute(call, mode);
       } catch (error) {
+        if (discovery) this.assignedEvidence.discoveryFailed();
+        const gateway = error instanceof ToolGatewayHttpError ? error : undefined;
+        const restricted = error instanceof ToolForbiddenByTaskPolicyError ||
+          (gateway && ([401, 403].includes(gateway.status) || gateway.reasonCode.includes("approval_required")));
+        settle?.(restricted ? "restricted" : "error", gateway?.reasonCode);
         if (error instanceof ToolGatewayHttpError && error.reasonCode === "connection_instructions_changed"
             && typeof error.details.digest === "string" && this.binding.enqueueWakeup) {
           await this.#queueConnectionRefresh(error.details.digest);
@@ -1258,8 +1272,16 @@ export class PaperclipRunnerToolAuthority {
         }
         throw formatAssignedToolGatewayError(error);
       }
+      settle?.("success");
       if (result && typeof result === "object" && !Array.isArray(result)) {
         const { paperclipLeadChoices: _reserved, ...payload } = record(result);
+        if (discovery && Array.isArray(payload.tools)) {
+          this.assignedEvidence.discover(payload.tools.flatMap(entry => {
+            const name = record(entry).name;
+            return typeof name === "string" ? [{ name, direct: assigned.directNameForEvidence?.(name) }] : [];
+          }), payload.nextCursor != null || payload.nextOffset != null,
+          args.query === "" && !args.cursor && !args.offset && !args.schemaTool);
+        }
         const choices = requiresSearchLead(current.issue.description) ? await searchLeadChoices(this.db, {
           companyId: current.run.companyId, issueId: current.issue.id, runId: current.run.id,
           description: current.issue.description,
@@ -1649,6 +1671,7 @@ export class PaperclipRunnerToolAuthority {
             invocationSource: context.run.invocationSource,
           },
           connectionGuidance: CONNECTION_INTENT_AGENT_GUIDANCE,
+          assignedCapabilityEvidence: this.assignedEvidence.snapshot(),
           acceptedPlan,
           sourcePlanApproval,
           childReviewOutcomes: childReviewOutcomesForContext,
@@ -5091,6 +5114,10 @@ export class PaperclipRunnerToolAuthority {
       issue: typeof issues.$inferSelect;
       actor: typeof agents.$inferSelect;
     }, requireAcceptedReplay = false) => {
+        if (kind === "ask_user_questions" && !requireAcceptedReplay && !consultation && !this.binding.nativeReview) {
+          const correction = this.assignedEvidence.correction({ question: prompt });
+          if (correction) throw unprocessable(correction);
+        }
         const suppliedPayload = interactionKind === "project_git_authorization"
           ? { projectGitAuthorization: { version: 1, projectId: requiredString(record(input.payload).projectId) } }
           : normalizeLegacyQuestionsPayload(record(input.payload));

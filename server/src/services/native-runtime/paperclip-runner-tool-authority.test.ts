@@ -1655,12 +1655,27 @@ describe("PaperclipRunnerToolAuthority", () => {
         await db.update(issues).set({description:scope === "parent" ? "No web research" : ""}).where(eq(issues.id,parentId));
         await db.update(issues).set({parentId,description:scope === "child" ? "Internal draft only" : ""}).where(eq(issues.id,issueId));
         const authority = new PaperclipRunnerToolAuthority(db,{companyId,agentId,issueId,runId,assignedMcpTools});
+        authority.definitions();
+        await authority.execute({ tool: "paperclip_search_assigned_tools", arguments: { query: "lookup" }, callId: randomUUID() });
+        expect(authority.assignedEvidence.snapshot()?.actions).toContainEqual({ name: direct, state: "discovered_unused", attempts: 0 });
+        if (scope === "allowed") {
+          const prompt = "What alternatives can we use given search limitations?";
+          await expect(authority.execute({ tool: "request_human_input", callId: randomUUID(), arguments: {
+            idempotencyKey: randomUUID(), interactionKind: "questions", title: "Research", prompt, continuationPolicy: "wake_assignee",
+            payload: { questionSet: { schema: "paperclip.question_set.v1", questions: [
+              { id: "q", required: true, answerMode: "text", prompt },
+            ] } },
+          } })).rejects.toThrow("untried");
+        }
         for (const call of [{tool:direct!,arguments:{}},
           {tool:"paperclip_call_assigned_tool",arguments:{name:catalog[0]!.name,arguments:{}}}]) {
           const result = authority.execute({...call,callId:randomUUID()});
           if (scope === "allowed") await result;
           else await expect(result).rejects.toThrow(/blocked by this task/);
         }
+        expect(authority.assignedEvidence.snapshot()?.actions).toContainEqual({
+          name: direct, state: scope === "allowed" ? "succeeded" : "restricted", attempts: 2,
+        });
         await authority.execute({tool:other!,arguments:{},callId:randomUUID()});
       }
       expect(executeTool).toHaveBeenCalledTimes(5);

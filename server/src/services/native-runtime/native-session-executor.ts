@@ -3387,6 +3387,15 @@ export class SessionAuthorityEpoch {
     return this.#authority.definitions();
   }
 
+  checkCapabilityBlocker(result: PrpStructuredRunResult) {
+    this.#assertCurrent();
+    if (result.reportedWorkDisposition !== "blocked" || !result.blocker) return;
+    const correction = this.#authority.assignedEvidence?.correction({
+      reasonCode: result.blocker.reasonCode, owner: result.blocker.owner.kind,
+    });
+    if (correction) throw new Error(correction);
+  }
+
   /** Replay a durable receipt, or settle a callback a restart orphaned
    * (orphaned-tool-callback.ts). Never executes the tool again. */
   async recover(call: Parameters<PaperclipRunnerToolAuthority["recover"]>[0], admission?: SemanticInputAdmission) {
@@ -23849,6 +23858,7 @@ async function createRunnerdBackendWithinSessionClaim(
           const current = sessionToolAuthorityEpochs.get(sessionScopeId);
           if (!current) throw new Error("native_session_tool_authority_unavailable");
           await current.definitions();
+          current.checkCapabilityBlocker(result);
           return nativeCompletionFeedback(input.db, current.runId, result);
         },
         codexTransportFactory: recovery => createRunnerdCodexTransport({ provider: provider.kind, stateDirectory: root,
@@ -24078,6 +24088,7 @@ async function createRunnerdBackendWithinSessionClaim(
       },
       completionFeedback: async (result: PrpStructuredRunResult) => {
         await assertExternalNativeRunAuthority(input.db, externalExecution); await timeController("tool_authority", () => authorityEpoch.definitions());
+        authorityEpoch.checkCapabilityBlocker(result);
         return nativeCompletionFeedback(input.db, externalExecution.binding.runId, result);
       },
     };
@@ -26151,6 +26162,7 @@ async function createRunnerdBackendWithinSessionClaim(
       const current = sessionToolAuthorityEpochs.get(sessionScopeId);
       if (!current) throw new Error("native_session_tool_authority_unavailable");
       await current.definitions(); // Reject a revoked run authority before reading task state.
+      current.checkCapabilityBlocker(result);
       return nativeCompletionFeedback(input.db, current.runId, result);
     },
     dynamicToolHandler: executeCurrentToolAuthority,

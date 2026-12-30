@@ -63,3 +63,19 @@ describe("server-side tool input variants", () => {
     expect(messages[2]).toMatch(/^This call was not run: request_human_input already failed 2 times/);
   });
 });
+
+it("applies one evidence check before blocking and never carries it into another authority", () => {
+  const current = new PaperclipRunnerToolAuthority({} as Db, binding);
+  const epoch = new SessionAuthorityEpoch(A, current);
+  current.assignedEvidence.discover([{ name: "extract_text" }], false, false);
+  const result = { reportedWorkDisposition: "blocked", blocker: {
+    owner: { kind: "external", name: "extractor" }, reasonCode: "environment_unavailable",
+    scope: "current_track", unblockAction: "restore access",
+  } } as Parameters<SessionAuthorityEpoch["checkCapabilityBlocker"]>[0];
+  expect(() => epoch.checkCapabilityBlocker(result)).toThrow("untried");
+  expect(() => epoch.checkCapabilityBlocker(result)).not.toThrow();
+  epoch.revoke();
+  expect(() => epoch.checkCapabilityBlocker(result)).toThrow("revoked");
+  const next = new SessionAuthorityEpoch(A, new PaperclipRunnerToolAuthority({} as Db, binding));
+  expect(() => next.checkCapabilityBlocker(result)).not.toThrow();
+});

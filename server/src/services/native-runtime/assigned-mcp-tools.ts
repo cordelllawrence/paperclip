@@ -618,6 +618,8 @@ async function loadAssignedCatalog(input: {
 }
 
 export interface AssignedMcpTools {
+  /** Observation only. Never use this mapping to authorize or dispatch a call. */
+  directNameForEvidence?(name: string): string | undefined;
   readonly hasCustomByteBudget?: boolean;
   readonly directToolNames?: readonly string[];
   readonly catalogDigest?: string;
@@ -804,6 +806,9 @@ export async function createAssignedMcpTools(input: {
     }
 
     const boundAssigned: AssignedMcpTools = {
+      directNameForEvidence(name) {
+        try { return resolveAssignedName(name, "name"); } catch { return undefined; }
+      },
       cacheMeta: bound.ownsCatalog ? cacheMeta : { cacheHit: true },
       definitions(fits?: (definitions: ToolDefinition[]) => boolean): ToolDefinition[] {
         const direct = [...((input.workMode ?? "standard") === "standard" ? catalog.definitions : catalog.readDefinitions)] as ToolDefinition[];

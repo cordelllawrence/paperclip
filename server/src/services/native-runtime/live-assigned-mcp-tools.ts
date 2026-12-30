@@ -135,6 +135,11 @@ export function createLiveAssignedMcpTools(input: {
     definitions() {
       return [...structuredClone(wrappers), ...(selected?.definitions ?? [])];
     },
+    directNameForEvidence(name) {
+      if (directRefs.has(name)) return name;
+      for (const [direct, action] of selected?.actions ?? []) if (action.name === name) return direct;
+      return undefined;
+    },
     has(name) { return name === CALL_TOOL || name === SEARCH_TOOL || directRefs.has(name); },
     isReadOnlyTool,
     async isReadOnlyCall(call) {
