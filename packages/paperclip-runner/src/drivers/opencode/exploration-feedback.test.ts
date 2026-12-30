@@ -35,5 +35,6 @@ it("requires the current discovery and call pair and preserves task and system m
   expect(guideAssignedTools(request)).toBe(true);
   expect(messages[0]!.content).toMatch(/^Rules[\s\S]*paperclip_search_assigned_tools/);
   expect(messages[1]!.content).toBe("work");
+  expect(messages[0]!.content).not.toContain("exact ref");
   expect(guideAssignedTools(request)).toBe(false);
 });

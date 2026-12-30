@@ -39,13 +39,16 @@ export function narrowUnproductiveLookups(payload: Record<string, unknown>): boo
 export function guideAssignedTools(payload: Record<string, unknown>): boolean {
   if (!Array.isArray(payload.tools) || (payload.tool_choice != null && payload.tool_choice !== "auto")) return false;
   const names = new Set(payload.tools.map(tool => tool?.function?.name));
+  const wrapper = payload.tools.find(tool => tool?.function?.name === "paperclip_call_assigned_tool")?.function;
+  const needsRef = Array.isArray(wrapper?.parameters?.required) && wrapper.parameters.required.includes("ref");
   if (!Array.isArray(payload.messages) || !names.has("paperclip_block") ||
       !names.has("paperclip_search_assigned_tools") || !names.has("paperclip_call_assigned_tool")) return false;
   // No dynamic tool names, descriptions or results enter system instructions.
   const guide = "For tasks needing a capability, check currently assigned tools before generic lookups or asking for alternatives. " +
     "Past comments and failed generic lookups do not establish current availability. " +
     'Use the relevant direct app tool or paperclip_search_assigned_tools with {"query":"<keyword>"}, ' +
-    "then paperclip_call_assigned_tool with the returned name and matching arguments. " +
+    "Discovery only lists actions. It does not run them. For an applicable permitted action use the direct tool if offered, " +
+    "or paperclip_call_assigned_tool with the returned name" + (needsRef ? ", exact ref" : "") + " and matching arguments. " +
     "Follow task restrictions, data sharing rules and required approvals. Never perform an action just to test access.";
   const first = payload.messages[0];
   if (first?.role === "system" && typeof first.content === "string") {

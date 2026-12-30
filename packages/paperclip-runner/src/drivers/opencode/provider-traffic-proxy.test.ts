@@ -161,7 +161,7 @@ it("guides capability discovery on the wire only while the assigned catalog is p
   }, "fixture", { PAPERCLIP_LIMIT_EXPLORATION: "1" });
   const messages = [{ role: "user", content: "work" }];
   const tools = ["paperclip_block", "paperclip_search_assigned_tools", "paperclip_call_assigned_tool"]
-    .map(name => ({ type: "function", function: { name, description: "UNTRUSTED" } }));
+    .map(name => ({ type: "function", function: { name, description: "UNTRUSTED", parameters: { required: ["name", "ref", "arguments"] } } }));
   try {
     for (const catalog of [tools, tools.slice(0, 1)]) {
       const response = await fetch(proxy.baseURL + "/chat/completions", {
@@ -171,7 +171,7 @@ it("guides capability discovery on the wire only while the assigned catalog is p
       await response.text();
     }
     expect(received).toEqual([
-      { model: "fixture", messages: [{ role: "system", content: expect.stringMatching(/^(?!.*UNTRUSTED).*paperclip_search_assigned_tools/) }, ...messages], tools },
+      { model: "fixture", messages: [{ role: "system", content: expect.stringMatching(/^(?!.*UNTRUSTED).*paperclip_search_assigned_tools.*exact ref/) }, ...messages], tools },
       { model: "fixture", messages, tools: tools.slice(0, 1) },
     ]);
   } finally { await proxy.close(); upstream.closeAllConnections(); upstream.close(); }
