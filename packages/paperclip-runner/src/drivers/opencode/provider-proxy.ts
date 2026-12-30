@@ -539,6 +539,7 @@ export async function startOpenCodeProviderProxy(
   completion?: {
     current: () => { revision: string; criteria: readonly { id: string }[] } | undefined;
     reportAccepted?: () => boolean;
+    offerSelection?: (payload: Record<string, unknown>) => boolean;
     onCutoff?: () => void;
   },
 ): Promise<OpenCodeProviderProxy> {
@@ -675,7 +676,9 @@ export async function startOpenCodeProviderProxy(
       // the already advertised tool, without changing its schema or authority.
       const finish = profile && Array.isArray(payload.tools)
         ? payload.tools.find(tool => tool?.function?.name === "paperclip_finish")?.function : undefined;
-      const contract = finish ? completion?.current() : undefined;
+      const selection = matched.upstreamSuffix === "/chat/completions" && completion?.offerSelection?.(payload);
+      if (selection) body = Buffer.from(JSON.stringify(payload), "utf8");
+      const contract = finish && !selection ? completion?.current() : undefined;
       if (contract && typeof finish.description === "string") {
         const ids = contract.criteria.map(criterion => criterion.id);
         finish.description += " Use contractRevision " + JSON.stringify(contract.revision)

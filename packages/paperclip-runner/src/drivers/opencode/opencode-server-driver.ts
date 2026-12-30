@@ -518,6 +518,8 @@ export class OpenCodeServerDriver implements HarnessDriver {
           onRejectedCall: (call, error) => session?.observeRejectedToolCall(call, error),
           onUpstreamServed: (served) => session?.observeUpstreamServed(served),
           currentContract: () => session?.currentContract(),
+          offerSelection: payload => session?.offerSelection(payload) ?? false,
+          expandFinish: args => session?.expandFinish(args) ?? args,
           reportAccepted: () => session?.acceptedTerminalTool() != null,
           dispatch: (call) => {
             if (session === null)
@@ -902,6 +904,14 @@ class OpenCodeHarnessSession implements HarnessSession {
       case "done": return PRP_COMPLETION_TOOL_NAME;
       default: return null;
     }
+  }
+
+  offerSelection(payload: Record<string, unknown>) {
+    return !!this.#activeTurnId && this.#searchLeads.offer(payload, this.currentContract().revision);
+  }
+
+  expandFinish(args: unknown) {
+    return this.#searchLeads.report(args, this.currentContract());
   }
 
   currentContract() {
@@ -1976,6 +1986,9 @@ class OpenCodeHarnessSession implements HarnessSession {
               : "Completion was rejected three times for the same document requirement. " + reason,
           });
         }
+        const correction = tool === PRP_COMPLETION_TOOL_NAME && !(error instanceof OpenCodeStoppedToolError)
+          ? this.#searchLeads.correction(reason) : undefined;
+        if (correction) throw new Error(correction, { cause: error });
         throw error;
       } finally {
         if (settle) {
@@ -3655,6 +3668,8 @@ async function startRuntime(input: {
   onRejectedCall?: OpenCodeMcpBridgeOptions["onRejectedCall"];
   onUpstreamServed?: (served: UpstreamServed | null) => void;
   reportAccepted: () => boolean;
+  offerSelection: (payload: Record<string, unknown>) => boolean;
+  expandFinish: (input: unknown) => unknown;
   currentContract: () => CodexTaskEnvelope["completionContract"] | undefined;
   dispatch: (call: {
     tool: string;
@@ -3720,6 +3735,7 @@ async function startRuntime(input: {
       mkdir(cacheHome, { recursive: true, mode: 0o700 }),
       realpath(input.cwd),
       startOpenCodeMcpBridge({
+        expandFinish: input.expandFinish,
         internalOnly: input.options.environment?.PAPERCLIP_TASK_TOOLS_ONLY === "1",
         scopeCallIds: true,
         compactToolOutput: profile?.compactToolOutput,
@@ -3775,6 +3791,7 @@ async function startRuntime(input: {
                 custody?.values ?? [],
                 {
                   current: input.currentContract,
+                  offerSelection: input.offerSelection,
                   reportAccepted: input.reportAccepted,
                   onCutoff: () => input.options.onDiagnostic?.("Stopped malformed finish arguments after a runaway numeric suffix."),
                 },

@@ -40,6 +40,7 @@ export interface OpenCodeMcpBridgeOptions {
   scopeCallIds?: boolean;
   compactToolOutput?: boolean;
   explorationLimit?: number;
+  expandFinish?: (input: unknown) => unknown;
   tools?: readonly Readonly<Record<string, unknown>>[];
   /** False when `tools` is the complete catalog and a missing completion tool must not be added. Defaults to true. */
   addCompletionTools?: boolean;
@@ -255,6 +256,7 @@ export async function startOpenCodeMcpBridge(
       calls,
       controllers,
       handler: options.handler,
+      expandFinish: options.expandFinish,
       onRejectedCall: options.onRejectedCall,
       diagnoseFinishInput,
       diagnoseInputCoercion,
@@ -350,6 +352,7 @@ async function handleRequest(
   response: ServerResponse,
   context: {
     dispatchPrefix: string;
+    expandFinish?: OpenCodeMcpBridgeOptions["expandFinish"];
     delivery: ToolDelivery;
     diagnoseToolDelivery: (callId: string, delivery: ToolDelivery, outcome: ToolDeliveryOutcome, written: boolean, input?: ToolDeliveryInput) => void;
     secret: string;
@@ -467,7 +470,8 @@ async function handleRequest(
     writeRpc(response, id, { isError: true, content: [{ type: "text", text: "Unsupported tool." }] });
     return;
   }
-  const received = (tool === "write_document" || tool === "write_task_document") &&
+  const received = tool === PRP_COMPLETION_TOOL_NAME && context.expandFinish ? context.expandFinish(params.arguments ?? {})
+    : (tool === "write_document" || tool === "write_task_document") &&
     isRecord(params.arguments) && (params.arguments.baseRevisionId === "" || params.arguments.baseRevisionId === "null" || params.arguments.baseRevisionId === "None")
     ? { ...params.arguments, baseRevisionId: null } : params.arguments ?? {};
   const declaredSchema = context.admittedTools.find(entry => entry.name === tool)?.inputSchema.properties;

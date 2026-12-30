@@ -88,7 +88,11 @@ support completion. Use trusted search connections that return the JSON
 shape shown by this server. An allowed connection can supply false data.
 
 With the integrated OpenCode Runner, an eligible result can include a short
-selection ID. Pass that ID alone as the done summary. The Runner expands it
+selection ID. When the provider proxy offers the short finish schema,
+pass the ID as `selection` and explicitly set `allRequirementsSatisfied`
+to true only if every requirement is met. A blocker remains available.
+After three requests the normal tool catalog returns. With the full report
+schema, pass the ID alone as the done summary. The Runner expands the ID
 to the three lines before the server checks the receipt. IDs are temporary
 and scoped to the current run. After a restart use the exact three lines if
 the ID is unavailable. A search-related system or external blocker may
