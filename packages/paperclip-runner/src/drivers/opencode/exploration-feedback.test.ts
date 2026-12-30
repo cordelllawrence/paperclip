@@ -38,3 +38,35 @@ it("requires the current discovery and call pair and preserves task and system m
   expect(messages[0]!.content).not.toContain("exact ref");
   expect(guideAssignedTools(request)).toBe(false);
 });
+
+function reads(outputs: string[], offsets = [1, 1, 1]) {
+  const request = fixture("read", outputs);
+  request.tools = ["read", "paperclip_read_document", "paperclip_finish"].map(name => ({ function: { name } }));
+  request.messages = outputs.flatMap((content, index) => [
+    { role: "assistant", tool_calls: [{ id: String(index), function: {
+      name: "read", arguments: JSON.stringify({ filePath: "/work/draft", offset: offsets[index] }),
+    } }] },
+    { role: "tool", tool_call_id: String(index), content },
+  ]);
+  return request;
+}
+
+it.each(["File not found: /work/draft", "<path>/work/draft</path>\nunchanged"])("interrupts repeated reads of %s", output => {
+  const request = reads([output, output, output]);
+  expect(narrowUnproductiveLookups(request)).toBe(true);
+  expect(request.tools.map(t => t.function.name)).toEqual(["paperclip_read_document", "paperclip_finish"]);
+  expect(request.messages[0]).toMatchObject({ content: expect.stringContaining("document keys") });
+});
+
+it("preserves rereads after progress, changes, pagination and outside document work", () => {
+  const same = ["x", "x", "x"];
+  const edited = reads(same);
+  edited.messages.splice(4, 0, { role: "assistant", tool_calls: [{ id: "edit", function: { name: "edit" } }] },
+    { role: "tool", tool_call_id: "edit", content: "saved" });
+  const other = reads(same);
+  other.tools.splice(1, 1);
+  const next = reads(same);
+  next.messages.push({ role: "user", content: "check again" });
+  for (const request of [edited, other, next, reads(["x", "x", "y"]), reads(same, [1, 2, 3]), reads(["x", "x"])])
+    expect(narrowUnproductiveLookups(request)).toBe(false);
+});
