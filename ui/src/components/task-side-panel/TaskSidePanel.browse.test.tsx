@@ -114,6 +114,15 @@ afterEach(async () => {
   await act(async () => root.unmount()); client.clear(); container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
+it("only requests enough recent tasks to exclude the current task and show five", async () => {
+  seed([]);
+  await render();
+  const lists = vi.mocked(api.get).mock.calls
+    .map(([path]) => new URL(path, "http://localhost"))
+    .filter((url) => url.pathname === "/companies/company/issues");
+  expect(lists.map((url) => url.searchParams.get("limit"))).toEqual(["6"]);
+});
+
 it("opens a requested task in its own tab and reads it without a composer", async () => {
   seed();
   const onTaskOpened = vi.fn();

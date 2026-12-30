@@ -706,7 +706,11 @@ function TaskSidePanelForScope({
   }, [controller.openTab, openTask, onTaskOpened]);
 
   const chatChromeReady = useChatInitialLoadSettled();
-  const launcherTasksQuery = useTaskPanelAllTasks(issue.companyId, chatChromeReady && tasksBrowsable && (launcherOpen || !activeTab));
+  const launcherTasksQuery = useTaskPanelAllTasks(
+    issue.companyId,
+    chatChromeReady && tasksBrowsable && (launcherOpen || !activeTab),
+    RECENT_TASK_COUNT + 1, // The current task is excluded from the launcher.
+  );
   const { assigneeName } = useTaskPanelPeople(tasksBrowsable ? issue.companyId : "", chatChromeReady);
 
   const recentFilesQuery = useQuery({
