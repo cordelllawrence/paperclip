@@ -27,3 +27,21 @@ it("corrects a search blocker once while leaving unrelated blockers alone", () =
   expect(() => leads.checkBlocker(blocked)).toThrow(id);
   expect(() => leads.checkBlocker(blocked)).not.toThrow();
 });
+
+it("handles runnerd controller replies and ignores malformed or foreign text", async () => {
+  const { createOpenCodeProxyControllerRequests } = await import("../../cli/opencode-proxy-controller.js");
+  const leads = new SearchLeadChoices();
+  const controller = createOpenCodeProxyControllerRequests(frame => {
+    controller.respond({ id: (frame as { id: string }).id, result: {
+      success: true, contentItems: [{ type: "inputText", text: JSON.stringify(response) }],
+    } });
+  });
+  const reply = await controller.request("item/tool/call", {});
+  const bad = { type: "inputText", text: "not json" };
+  expect(leads.present("current", bad)).toBe(bad);
+  expect(leads.present("other", reply)).toBe(reply);
+  expect(leads.expand(done)).toBe(done);
+  expect(leads.present("current", reply)).toMatchObject({ choices: [{ id, summary }] });
+  expect(() => leads.checkBlocker(blocked)).toThrow(id);
+  expect(leads.expand(done)).toEqual({ ...done, summary });
+});

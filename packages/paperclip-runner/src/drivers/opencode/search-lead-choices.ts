@@ -9,7 +9,13 @@ export class SearchLeadChoices {
   #corrected = false;
 
   present(runId: string, response: unknown): unknown {
-    const envelope = record(record(response).paperclipLeadChoices);
+    // runnerd returns the controller's first inputText item. Direct sessions
+    // return the payload itself. Never recursively parse provider-supplied text.
+    let payload = record(response);
+    if (payload.type === "inputText" && typeof payload.text === "string" && payload.text.length <= 65536) {
+      try { payload = record(JSON.parse(payload.text)); } catch { return response; }
+    }
+    const envelope = record(payload.paperclipLeadChoices);
     if (envelope.runId !== runId || !Array.isArray(envelope.choices) || envelope.choices.length > 10) return response;
     const choices = [];
     for (const value of envelope.choices) {
