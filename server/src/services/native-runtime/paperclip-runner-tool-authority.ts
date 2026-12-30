@@ -1,4 +1,4 @@
-import { requiresSearchLead, searchLeadChoices } from "../search-lead-evidence.js";
+import { requiresSearchLead, searchLeadChoices, SearchScopeReview } from "../search-lead-evidence.js";
 import { findResources, resolveTaskIdentifier } from "./resource-discovery.js";
 import { organizationalRouting } from "../organizational-routing.js";
 import { issueThreadInteractionAttentionAgentAllowed } from "../issue-thread-interaction-resolution.js";
@@ -534,6 +534,7 @@ type ContextAccessSource = {
 };
 
 export class PaperclipRunnerToolAuthority {
+  readonly searchScopeReview = new SearchScopeReview();
   readonly assignedEvidence = new AssignedCapabilityEvidence();
   #taskAttachmentCache = new TaskAttachmentReadCache();
   #skillLibraryCache = new SkillLibraryReadCache();
@@ -1247,6 +1248,7 @@ export class PaperclipRunnerToolAuthority {
       const operation = call.tool === CALL_TOOL ? args.name : call.tool;
       const settle = !discovery && typeof operation === "string"
         ? this.assignedEvidence.start(assigned.directNameForEvidence?.(operation) ?? operation) : undefined;
+      let researchConnection: string | undefined;
       let result: unknown;
       try {
         const researchConnections = process.env.PAPERCLIP_EXTERNAL_FETCH_CONNECTION_IDS?.split(",")
@@ -1256,6 +1258,7 @@ export class PaperclipRunnerToolAuthority {
           ? await assigned.execute(call, mode, async connectionId => {
               if (connectionId && researchConnections.includes(connectionId)) {
                 assertToolAllowed(await this.#taskToolPolicy(), { name: "assigned connection", capabilities: ["external_fetch"] });
+                researchConnection = connectionId;
               }
             })
           : await assigned.execute(call, mode);
@@ -1274,7 +1277,7 @@ export class PaperclipRunnerToolAuthority {
       }
       settle?.("success");
       if (result && typeof result === "object" && !Array.isArray(result)) {
-        const { paperclipLeadChoices: _reserved, ...payload } = record(result);
+        const { paperclipLeadChoices: _reserved, paperclipResearchGuidance: _ignored, ...payload } = record(result);
         if (discovery && Array.isArray(payload.tools)) {
           this.assignedEvidence.discover(payload.tools.flatMap(entry => {
             const name = record(entry).name;
@@ -1287,7 +1290,12 @@ export class PaperclipRunnerToolAuthority {
           description: current.issue.description,
         }, payload) : [];
         if (choices.length) result = { paperclipLeadChoices: { runId: current.run.id, choices }, ...payload };
-        else if (Object.hasOwn(record(result), "paperclipLeadChoices")) result = payload;
+        else {
+          const guidance = !requiresSearchLead(current.issue.description) && this.searchScopeReview.observe(researchConnection, payload);
+          if (guidance) result = { paperclipResearchGuidance: guidance, ...payload };
+          else if (Object.hasOwn(record(result), "paperclipLeadChoices") ||
+                   Object.hasOwn(record(result), "paperclipResearchGuidance")) result = payload;
+        }
       }
       return captureRunnerToolResult(result, this.#responseCaptureIo("runner.assigned_tool"), this.binding.assignedToolResultPresentation);
     }

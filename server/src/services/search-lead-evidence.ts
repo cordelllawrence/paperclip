@@ -119,3 +119,28 @@ export async function verifiedLeadPresentation(db: Db, scope: Scope, json: unkno
   if (typeof summary !== "string" || await searchLeadProblem(db, scope, summary)) return null;
   return summary.trim();
 }
+
+// A matched search envelope is evidence of a lookup, not of what a page
+// establishes. Never authorize another call or infer truth from a hit count.
+export class SearchScopeReview {
+  #observed = false;
+  #reviewed = false;
+
+  observe(connectionId: string | undefined, response: unknown) {
+    if (!connectionId || !connections().includes(connectionId) || eligibleLeads(response) === null) return;
+    this.#observed = true;
+    return "Search results are leads. Verify the original page for the specific audience and action. " +
+      "Before ruling something out, look for counterexamples using different terms if permitted. " +
+      "If the source is silent, say what you could not verify.";
+  }
+
+  review(summary: string) {
+    if (!this.#observed || this.#reviewed) return;
+    const categorical = /\b(?:does not|doesn't|do not|don't) (?:have|offer|provide|support|allow|exist)\b|\b(?:there is no|there are no|no (?:official|formal|public|such) [^.?!\n]{1,90} exists?)\b/i;
+    if (!categorical.test(summary)) return;
+    this.#reviewed = true;
+    return "Check the scope of the negative claim. A missing search hit or a page for another audience cannot establish absence. " +
+      "If an authoritative source explicitly rules it out, cite the relevant statement. Otherwise narrow the conclusion to what you could verify. " +
+      "Use a different targeted query only if useful and permitted. Resubmit the report after review.";
+  }
+}

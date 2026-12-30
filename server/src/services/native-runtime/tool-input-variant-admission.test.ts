@@ -71,11 +71,11 @@ it("applies one evidence check before blocking and never carries it into another
   const result = { reportedWorkDisposition: "blocked", blocker: {
     owner: { kind: "external", name: "extractor" }, reasonCode: "environment_unavailable",
     scope: "current_track", unblockAction: "restore access",
-  } } as Parameters<SessionAuthorityEpoch["checkCapabilityBlocker"]>[0];
-  expect(() => epoch.checkCapabilityBlocker(result)).toThrow("untried");
-  expect(() => epoch.checkCapabilityBlocker(result)).not.toThrow();
+  } } as Parameters<SessionAuthorityEpoch["checkCapabilityEvidence"]>[0];
+  expect(() => epoch.checkCapabilityEvidence(result)).toThrow("untried");
+  expect(() => epoch.checkCapabilityEvidence(result)).not.toThrow();
   epoch.revoke();
-  expect(() => epoch.checkCapabilityBlocker(result)).toThrow("revoked");
+  expect(() => epoch.checkCapabilityEvidence(result)).toThrow("revoked");
   const next = new SessionAuthorityEpoch(A, new PaperclipRunnerToolAuthority({} as Db, binding));
-  expect(() => next.checkCapabilityBlocker(result)).not.toThrow();
+  expect(() => next.checkCapabilityEvidence(result)).not.toThrow();
 });

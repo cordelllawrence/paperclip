@@ -6,7 +6,7 @@ import { startRecoveryPostgres } from "../__tests__/helpers/recovery-postgres.js
 import { resolveHeartbeatRunResponse } from "./heartbeat-run-summary.js";
 import { validateToolContent } from "./tool-content-guards.js";
 import { validateNativeDeliverableEvidence } from "./native-runtime/native-deliverable-feedback.js";
-import { checkSearchLead, searchLeadChoices, searchReceipt, verifiedLeadPresentation } from "./search-lead-evidence.js";
+import { SearchScopeReview, checkSearchLead, searchLeadChoices, searchReceipt, verifiedLeadPresentation } from "./search-lead-evidence.js";
 
 const connection = randomUUID(), id = randomUUID();
 const hits = [{ title: "First", url: "https://example.org/one" }, { title: "Second", url: "https://example.org/two" }];
@@ -26,6 +26,21 @@ describe("search lead provenance", () => {
     temporary = await startRecoveryPostgres("search-lead-");
   });
   afterAll(async () => { vi.unstubAllEnvs(); await temporary?.cleanup(); });
+
+  it.each([{ items: hits }, { items: [] }])("reviews a categorical denial once after authorized search", ({ items }) => {
+    const review = new SearchScopeReview();
+    const claim = "The institution does not have an official system for providers.";
+    const result = { data: { isError: false }, content: JSON.stringify({
+      status: items.length ? "ok" : "no_results", results: items,
+    }) };
+    expect(review.observe(randomUUID(), result)).toBeUndefined();
+    expect(review.observe(connection, { ...result, data: { isError: true } })).toBeUndefined();
+    expect(review.review(claim)).toBeUndefined();
+    expect(review.observe(connection, result)).toContain("specific audience");
+    expect(review.review("I could not verify registration from this page.")).toBeUndefined();
+    expect(review.review(claim)).toContain("cannot establish absence");
+    expect(review.review(claim)).toBeUndefined();
+  });
 
   it("distinguishes no hits, expired evidence, and a mismatched pair", async () => {
     expect(checkSearchLead([await receipt([])], lead)).toContain("no results");
