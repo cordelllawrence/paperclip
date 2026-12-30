@@ -1,3 +1,4 @@
+import { assignedRecovery } from "./assigned-capabilities.js";
 import { DocumentDelivery, documentTarget } from "./document-delivery.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -188,6 +189,8 @@ export async function startOpenCodeMcpBridge(
 
     }
   }
+  const recovery = options.explorationLimit
+    ? assignedRecovery(servedTools.map(tool => tool.name), options.explorationLimit) : undefined;
   const advertisedTools = servedTools.map(tool => {
     const alias = tool.name.slice("paperclip_".length);
     return aliases.get(alias) === tool.name ? { ...tool, name: alias } : tool;
@@ -199,13 +202,16 @@ export async function startOpenCodeMcpBridge(
   let explored = 0;
   let capped = 0;
   let taskReads = 0;
-  function capError(tool: string): string | undefined {
+  function capError(tool: string, args: unknown, id: string): string | undefined {
+    const assigned = recovery?.check(tool, args, id);
+    if (assigned !== undefined) return assigned ?? undefined;
     if (!options.explorationLimit || coordinationTools.has(tool)) return;
     if (boundedTaskReads.has(tool) && ++taskReads <= 8) return;
-    if (capped >= 3) return "Exploration ended. Do not retry reads. Save completed work with paperclip_write_document, then paperclip_finish, or paperclip_block if incomplete.";
+    const next = recovery?.hint ? " " + recovery.hint : "";
+    if (capped >= 3) return "Exploration ended. Do not repeat failed lookups. Save completed work with paperclip_write_document, then paperclip_finish, or paperclip_block if incomplete." + next;
     if (exits.has(tool) || ++explored <= options.explorationLimit) return;
     capped++;
-    return "Exploration limit reached. Do not repeat this lookup. Save completed work, delegate, finish, or call paperclip_block with the blocker.";
+    return "Exploration limit reached. Do not repeat this lookup. Save completed work, delegate, finish, or call paperclip_block with the blocker." + next;
   }
   const finishSchema = servedTools.find(tool => tool.name === PRP_COMPLETION_TOOL_NAME)?.inputSchema;
   const finishSchemaSha256 = finishSchema && options.onDiagnostic
@@ -398,7 +404,7 @@ async function handleRequest(
     validators: Map<string, ValidateFunction>;
     documents: DocumentDelivery;
     compact: boolean;
-    capError: (tool: string) => string | undefined;
+    capError: (tool: string, args: unknown, id: string) => string | undefined;
     rejections: RepeatedToolInputRejectionGuard;
     calls: Map<string, { fingerprint: string; promise: Promise<unknown>; waiting: Set<ServerResponse> }>;
     controllers: Map<string, AbortController>;
@@ -558,7 +564,7 @@ async function handleRequest(
     writeRpc(response, id, { isError: true, content: [{ type: "text", text: "Duplicate call identity conflict." }] });
     return;
   }
-  const error = existing ? undefined : context.capError(tool);
+  const error = existing ? undefined : context.capError(tool, args, callId);
   if (error) {
     outcome = "error";
     try { context.onRejectedCall?.({ tool, callId, arguments: args }, error); } catch {}

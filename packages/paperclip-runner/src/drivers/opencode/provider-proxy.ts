@@ -1,4 +1,4 @@
-import { narrowUnproductiveLookups } from "./exploration-feedback.js";
+import { guideAssignedTools, narrowUnproductiveLookups } from "./exploration-feedback.js";
 import { guardFinishStream, type StreamCutoff } from "./finish-stream.js";
 import { modelProfile } from "./model-profile.js";
 import { localReasoning } from "./local-reasoning.js";
@@ -702,6 +702,8 @@ export async function startOpenCodeProviderProxy(
         question.description = "Previous question JSON failed. Only for one required question. Use prompt and questionOptions with unique labels or [] for text. Omit payload. Set continuationPolicy to wake_assignee when work must resume after the answer. Never use for approvals.";
         body = Buffer.from(JSON.stringify(payload), "utf8");
       }
+      if (environment.PAPERCLIP_LIMIT_EXPLORATION === "1" && matched.upstreamSuffix === "/chat/completions"
+        && !selection && guideAssignedTools(payload)) body = Buffer.from(JSON.stringify(payload), "utf8");
       // Keep OpenCode's unreadable-media notice attributed to the tool result.
       if (matched.rewriteUnsupportedToolMedia && attributeUnsupportedToolMedia(payload)) {
         body = Buffer.from(JSON.stringify(payload), "utf8");

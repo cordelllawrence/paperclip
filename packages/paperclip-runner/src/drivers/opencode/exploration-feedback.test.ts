@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import { narrowUnproductiveLookups } from "./exploration-feedback.js";
+import { guideAssignedTools, narrowUnproductiveLookups } from "./exploration-feedback.js";
 
 function fixture(name: string, outputs: string[]) {
   const messages: unknown[] = outputs.flatMap((content, id) => [
@@ -23,4 +23,18 @@ it("preserves real pages, new turns, forced choices and unrelated calls", () => 
     fixture("webfetch", redirects.slice(1)), { ...fixture("webfetch", redirects), tool_choice: "required" }]) {
     expect(narrowUnproductiveLookups(request)).toBe(false);
   }
+});
+
+it("points to only the currently offered assigned tools without changing dispatch", () => {
+  const direct = "paperclip_app_docs_extract_text_abcdef123456_v123456abcdef";
+  const block = { name: "paperclip_block", description: "Report a blocker." };
+  const request = { tools: [{ function: block }] };
+  expect(guideAssignedTools(request)).toBe(false);
+  for (const name of [direct, "paperclip_search_assigned_tools"]) request.tools.push({ function: { name, description: "" } });
+  expect(guideAssignedTools({ ...request, tool_choice: "required" })).toBe(false);
+  expect(guideAssignedTools(request)).toBe(true);
+  expect(block.description).toContain(direct);
+  expect(block.description).toContain("paperclip_search_assigned_tools");
+  expect(guideAssignedTools(request)).toBe(false);
+  expect(request.tools).toHaveLength(3);
 });

@@ -937,3 +937,60 @@ it("expands optional flat questions before validation without changing routing o
   }
   expect(received).toHaveLength(2);
 });
+
+describe("assigned tools after general exploration", () => {
+  const search = "app_example_search_public_web_123456789abc_vabc123456789";
+  const extract = "app_documents_extract_text_abcdef123456_v123456abcdef";
+  const discovery = "paperclip_search_assigned_tools";
+  const invoke = "paperclip_call_assigned_tool";
+  const block = "paperclip_block";
+  const report = (reasonCode: string, kind = "system") => ({ blocker: { reasonCode, owner: { kind } } });
+
+  async function setup(internalOnly = false) {
+    const handler = vi.fn(async () => "ok");
+    const bridge = await startOpenCodeMcpBridge({
+      explorationLimit: 1, internalOnly, advertiseAssignedToolAliases: true, handler,
+      tools: [search, extract, discovery, invoke, "search_tasks", block].map(name => ({ name, inputSchema: { type: "object" } })),
+    });
+    bridges.push(bridge);
+    const call = async (id: number, name: string, args: unknown = {}) =>
+      (await (await rpc(bridge, { id, method: "tools/call", params: { name, arguments: args } })).json()).result;
+    return { handler, call };
+  }
+
+  it.each([search, extract, invoke])("reserves a bounded path to %s and preserves dispatch names", async name => {
+    const { handler, call } = await setup();
+    await call(1, "search_tasks");
+    for (const id of [2, 3, 4]) expect((await call(id, "search_tasks")).isError).toBe(true);
+    expect((await call(5, "search_assigned_tools")).isError).not.toBe(true);
+    expect((await call(6, discovery)).isError).toBe(true);
+    expect((await call(7, name)).isError).not.toBe(true);
+    expect((await call(7, name)).isError).not.toBe(true);
+    expect(handler).toHaveBeenLastCalledWith(expect.objectContaining({ tool: name }));
+    expect((await call(8, extract)).isError).toBe(true);
+    expect((await call(9, block, report("tool_unavailable"))).isError).not.toBe(true);
+    expect(handler).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(["external_service_unavailable", "environment_unavailable", "tool_unavailable"])("corrects %s once without making an external call", async code => {
+    const { handler, call } = await setup();
+    for (const id of [1, 1]) {
+      const result = await call(id, block, report(code));
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("paperclip_" + extract);
+    }
+    expect(handler).not.toHaveBeenCalled();
+    expect((await call(2, block, report(code))).isError).not.toBe(true);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("respects real user, policy and credential blocks and restricted catalogs", async () => {
+    const { call } = await setup();
+    for (const [i, code] of ["permission_denied", "credential_missing", "policy_restricted", "budget_exhausted"].entries())
+      expect((await call(i, block, report(code))).isError).not.toBe(true);
+    expect((await call(5, block, report("tool_unavailable", "user"))).isError).not.toBe(true);
+    const restricted = await setup(true);
+    expect((await restricted.call(1, block, report("tool_unavailable"))).isError).not.toBe(true);
+    expect((await restricted.call(2, search)).isError).toBe(true);
+  });
+});

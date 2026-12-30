@@ -1,3 +1,5 @@
+import { capabilityHint } from "./assigned-capabilities.js";
+
 // OpenCode built-ins do not cross the Paperclip MCP bridge. Inspect only
 // paired results in the current turn, before compacting provider history.
 export function narrowUnproductiveLookups(payload: Record<string, unknown>): boolean {
@@ -31,5 +33,24 @@ export function narrowUnproductiveLookups(payload: Record<string, unknown>): boo
     "Repeated lookups yielded only redirects or empty matches. Stop retrying those lookups. " +
     "Use the supplied brief for reversible choices. Omit unsupported claims. " +
     "Use an available search tool only if evidence is required. Ask only for indispensable input or authorization." });
+  return true;
+}
+
+// Inspect the final provider catalog, after routing, so instructions never
+// advertise a tool removed by a task restriction or compact profile.
+export function guideAssignedTools(payload: Record<string, unknown>): boolean {
+  if (!Array.isArray(payload.tools) || (payload.tool_choice != null && payload.tool_choice !== "auto")) return false;
+  const target = payload.tools.find(t => t?.function?.name === "paperclip_block")?.function;
+  if (!target || typeof target.description !== "string") return false;
+  const names: string[] = [];
+  for (const tool of payload.tools) {
+    const name = tool?.function?.name;
+    if (typeof name !== "string") continue;
+    if (name.startsWith("paperclip_app_")) names.push(name.slice("paperclip_".length));
+    if (name === "paperclip_search_assigned_tools") names.push(name);
+  }
+  const hint = capabilityHint(names);
+  if (!hint || target.description.includes(hint)) return false;
+  target.description = hint + " " + target.description;
   return true;
 }
