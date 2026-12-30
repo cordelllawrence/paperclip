@@ -143,3 +143,36 @@ it("offers only final text after an accepted blocker and restores tools on the n
     expect(received).toEqual([request, {model:"fixture", messages}, request]);
   } finally { await proxy.close(); upstream.closeAllConnections(); upstream.close(); }
 });
+
+it("guides capability discovery on the wire only while the assigned catalog is present", async () => {
+  const received: unknown[] = [];
+  const upstream = createHttpServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    received.push(JSON.parse(body));
+    res.end("{}");
+  });
+  await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
+  const addr = upstream.address();
+  if (!addr || typeof addr === "string") throw Error("Missing port");
+  const proxy = await startOpenCodeProviderProxy({
+    protocol: "openai_compatible_gateway", baseUrl: "http://127.0.0.1:" + addr.port + "/v1",
+    key: "", localBasePath: "/v1",
+  }, "fixture", { PAPERCLIP_LIMIT_EXPLORATION: "1" });
+  const messages = [{ role: "user", content: "work" }];
+  const tools = ["paperclip_block", "paperclip_search_assigned_tools", "paperclip_call_assigned_tool"]
+    .map(name => ({ type: "function", function: { name, description: "UNTRUSTED" } }));
+  try {
+    for (const catalog of [tools, tools.slice(0, 1)]) {
+      const response = await fetch(proxy.baseURL + "/chat/completions", {
+        method: "POST", headers: { Authorization: "Bearer " + proxy.token, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "fixture", messages, tools: catalog }),
+      });
+      await response.text();
+    }
+    expect(received).toEqual([
+      { model: "fixture", messages: [{ role: "system", content: expect.stringMatching(/^(?!.*UNTRUSTED).*paperclip_search_assigned_tools/) }, ...messages], tools },
+      { model: "fixture", messages, tools: tools.slice(0, 1) },
+    ]);
+  } finally { await proxy.close(); upstream.closeAllConnections(); upstream.close(); }
+});

@@ -25,16 +25,15 @@ it("preserves real pages, new turns, forced choices and unrelated calls", () => 
   }
 });
 
-it("points to only the currently offered assigned tools without changing dispatch", () => {
-  const direct = "paperclip_app_docs_extract_text_abcdef123456_v123456abcdef";
-  const block = { name: "paperclip_block", description: "Report a blocker." };
-  const request = { tools: [{ function: block }] };
+it("requires the current discovery and call pair and preserves task and system messages", () => {
+  const messages = [{role: "system", content: "Rules"}, {role: "user", content: "work"}];
+  const tools = ["paperclip_block", "paperclip_search_assigned_tools"].map(name => ({ function: { name } }));
+  const request = { messages, tools };
   expect(guideAssignedTools(request)).toBe(false);
-  for (const name of [direct, "paperclip_search_assigned_tools"]) request.tools.push({ function: { name, description: "" } });
+  tools.push({ function: { name: "paperclip_call_assigned_tool" } });
   expect(guideAssignedTools({ ...request, tool_choice: "required" })).toBe(false);
   expect(guideAssignedTools(request)).toBe(true);
-  expect(block.description).toContain(direct);
-  expect(block.description).toContain("paperclip_search_assigned_tools");
+  expect(messages[0]!.content).toMatch(/^Rules[\s\S]*paperclip_search_assigned_tools/);
+  expect(messages[1]!.content).toBe("work");
   expect(guideAssignedTools(request)).toBe(false);
-  expect(request.tools).toHaveLength(3);
 });

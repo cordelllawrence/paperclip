@@ -1,5 +1,3 @@
-import { capabilityHint } from "./assigned-capabilities.js";
-
 // OpenCode built-ins do not cross the Paperclip MCP bridge. Inspect only
 // paired results in the current turn, before compacting provider history.
 export function narrowUnproductiveLookups(payload: Record<string, unknown>): boolean {
@@ -40,17 +38,21 @@ export function narrowUnproductiveLookups(payload: Record<string, unknown>): boo
 // advertise a tool removed by a task restriction or compact profile.
 export function guideAssignedTools(payload: Record<string, unknown>): boolean {
   if (!Array.isArray(payload.tools) || (payload.tool_choice != null && payload.tool_choice !== "auto")) return false;
-  const target = payload.tools.find(t => t?.function?.name === "paperclip_block")?.function;
-  if (!target || typeof target.description !== "string") return false;
-  const names: string[] = [];
-  for (const tool of payload.tools) {
-    const name = tool?.function?.name;
-    if (typeof name !== "string") continue;
-    if (name.startsWith("paperclip_app_")) names.push(name.slice("paperclip_".length));
-    if (name === "paperclip_search_assigned_tools") names.push(name);
+  const names = new Set(payload.tools.map(tool => tool?.function?.name));
+  if (!Array.isArray(payload.messages) || !names.has("paperclip_block") ||
+      !names.has("paperclip_search_assigned_tools") || !names.has("paperclip_call_assigned_tool")) return false;
+  // No dynamic tool names, descriptions or results enter system instructions.
+  const guide = "For tasks needing a capability, check currently assigned tools before generic lookups or asking for alternatives. " +
+    "Past comments and failed generic lookups do not establish current availability. " +
+    'Use the relevant direct app tool or paperclip_search_assigned_tools with {"query":"<keyword>"}, ' +
+    "then paperclip_call_assigned_tool with the returned name and matching arguments. " +
+    "Follow task restrictions, data sharing rules and required approvals. Never perform an action just to test access.";
+  const first = payload.messages[0];
+  if (first?.role === "system" && typeof first.content === "string") {
+    if (first.content.includes(guide)) return false;
+    payload.messages[0] = { ...first, content: first.content + "\n\n" + guide };
+  } else {
+    payload.messages.unshift({ role: "system", content: guide });
   }
-  const hint = capabilityHint(names);
-  if (!hint || target.description.includes(hint)) return false;
-  target.description = hint + " " + target.description;
   return true;
 }
