@@ -246,6 +246,24 @@ describeEmbeddedPostgres("company import batches inserts", () => {
     counts.reset();
   });
 
+  it("rolls back a new company when an external skill has no immutable revision", async () => {
+    const name = "Import rollback " + randomUUID();
+    const files = {
+      "COMPANY.md": "---\nname: Example\n---\n",
+      "skills/example/SKILL.md": [
+        "---", "name: example", "metadata:", "  sources:", "    - kind: github-dir",
+        "      repo: example/fixtures", "      path: skills/example", "      commit: null", "---", "",
+      ].join("\n"),
+    };
+    await expect(companyPortabilityService(db).importBundle({
+      source: { type: "inline", rootPath: "example", files },
+      include: { company: true, agents: false, projects: false, issues: false, skills: true },
+      target: { mode: "new_company", newCompanyName: name },
+      collisionStrategy: "rename",
+    }, "user-rollback")).rejects.toThrow(/pinned Git commit/);
+    expect(await db.select({ id: companies.id }).from(companies).where(eq(companies.name, name))).toEqual([]);
+  }, 30_000);
+
   it("imports many issues with a bounded number of issue-insert statements", async () => {
     const issueCount = 50;
     const commentsPerIssue = 2;

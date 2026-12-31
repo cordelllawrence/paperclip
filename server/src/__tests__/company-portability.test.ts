@@ -141,6 +141,9 @@ vi.mock("../services/agents.js", () => ({
 }));
 
 vi.mock("../services/agent-lifecycle.js", () => ({
+  scheduleAgentLifecycle: vi.fn(),
+  requestAgentHireInTransaction: (_tx: unknown, _events: unknown, ...args: unknown[]) => agentSvc.create(...args),
+  initializeImportedAgentConfigurationInTransaction: (_tx: unknown, _events: unknown, ...args: unknown[]) => agentSvc.update(...args),
   createAgentLifecycle: () => ({
     requestHire: (...args: unknown[]) => agentSvc.create(...args),
     pauseAgent: vi.fn(),
@@ -215,7 +218,17 @@ vi.mock("../routes/org-chart-svg.js", () => ({
   renderOrgChartPng: vi.fn(async () => Buffer.from("png")),
 }));
 
-const { companyPortabilityService, dedupeImportedCompanyName, parseGitHubSourceUrl, renderYamlBlock, renderFrontmatter } = await import("../services/company-portability.js");
+const { companyPortabilityService: createPortability, dedupeImportedCompanyName, parseGitHubSourceUrl, renderYamlBlock, renderFrontmatter } = await import("../services/company-portability.js");
+
+function transactionFixture(db: Parameters<typeof createPortability>[0]) {
+  db.transaction ??= async (write) => write(db as unknown as Parameters<typeof write>[0]);
+  return db;
+}
+
+function companyPortabilityService(...[db, storage]: Parameters<typeof createPortability>) {
+  return createPortability(transactionFixture(db), storage);
+}
+
 
 function responseAssetDb(reservations: Array<{ id: string }> = []) {
   return { select: () => ({ from: (table: unknown) => ({ where: () => {
@@ -5032,7 +5045,7 @@ describe("company portability", () => {
     try {
       const { companyPortabilityService: cappedPortabilityService } =
         await import("../services/company-portability.js");
-      const portability = cappedPortabilityService({} as any, storage as any);
+      const portability = cappedPortabilityService(transactionFixture({} as any), storage as any);
 
       // Exporting under the 10-byte cap also skips the 20-byte attachment
       // before buffering it into memory.

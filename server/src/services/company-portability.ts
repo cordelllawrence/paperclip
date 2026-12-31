@@ -771,6 +771,7 @@ type ImportBehaviorOptions = {
   actorAgentId?: string | null;
   actorAgentCompanyId?: string | null;
   interactionTransaction?: boolean;
+  preparedNewCompanyPlan?: ImportPlanInternal;
   interactionPublications?: ActivityPublication[];
   mode?: ImportMode;
   sourceCompanyId?: string | null;
@@ -5335,14 +5336,17 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
     const origin = currentPluginInteractionOrigin();
     const actorAgentId = origin?.agentId ?? options?.actorAgentId;
     const actorAgentCompanyId = origin?.companyId ?? options?.actorAgentCompanyId ?? options?.sourceCompanyId;
-    if (actorAgentId && !options?.interactionTransaction) {
+    if ((actorAgentId || input.target.mode === "new_company") && !options?.interactionTransaction) {
+      // Resolve board imports (including remote package reads) before opening a
+      // transaction. A failed skill or agent must not leave a partial company.
+      const preparedNewCompanyPlan = actorAgentId ? undefined : await buildPreview(input, options);
       const publications: ActivityPublication[] = [];
       const result = await db.transaction(async tx => {
         const companyIds = [actorAgentCompanyId, input.target.mode === "existing_company" ? input.target.companyId : null]
           .filter((id): id is string => Boolean(id));
-        await tx.select({ id: companiesTable.id }).from(companiesTable).where(inArray(companiesTable.id, companyIds)).orderBy(companiesTable.id).for("no key update");
+        if (actorAgentId && companyIds.length) await tx.select({ id: companiesTable.id }).from(companiesTable).where(inArray(companiesTable.id, companyIds)).orderBy(companiesTable.id).for("no key update");
         return companyPortabilityService(tx as unknown as Db, storage).importBundle(input, actorUserId, {
-          ...options, actorAgentId, actorAgentCompanyId, interactionTransaction: true, interactionPublications: publications,
+          ...options, actorAgentId, actorAgentCompanyId, preparedNewCompanyPlan, interactionTransaction: true, interactionPublications: publications,
         });
       });
       for (const publication of publications) publishActivity(publication);
@@ -5365,7 +5369,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
       (manifestAgent.permissionGrants ?? []).filter(grant =>
         !(agent.role === "ceo" && grant.permissionKey === "agents:create" && ceoHiringDenial(manifestAgent.permissions)));
     const mode = resolveImportMode(options);
-    const plan = await buildPreview(input, options);
+    const plan = options?.preparedNewCompanyPlan ?? await buildPreview(input, options);
     if (plan.preview.errors.length > 0) {
       throw unprocessable(`Import preview has errors: ${plan.preview.errors.join("; ")}`);
     }
