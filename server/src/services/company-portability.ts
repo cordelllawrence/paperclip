@@ -3242,6 +3242,10 @@ function buildManifestFromPackageFiles(
       ? extensionAdapter.config
       : {};
     const runtimeConfig = extensionRuntime ?? {};
+    const binding = runtimeConfig.aiConnection;
+    if (isPlainRecord(binding) && (binding.connectionId || binding.grantId)) {
+      warnings.push(`Agent ${slug} references a source AI connection. Company packages do not provision connections or grants. Select an authorized destination connection in Configuration before activation.`);
+    }
     const title = asString(frontmatter.title);
 
     manifest.agents.push({

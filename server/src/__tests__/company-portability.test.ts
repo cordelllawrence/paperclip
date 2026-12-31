@@ -801,6 +801,15 @@ describe("company portability", () => {
     expect(agentInstructionsSvc.exportFiles).toHaveBeenCalledTimes(1);
   });
 
+  it("flags source AI bindings without silently falling back to another provider", async () => {
+    const [worker] = await agentSvc.list();
+    const aiConnection = { mode: "delegated", connectionId: "original-connection", grantId: "original-grant" };
+    agentSvc.list.mockResolvedValue([{ ...worker, runtimeConfig: { aiConnection } }]);
+    const exported = await exportCompanyAndAgents(companyPortabilityService({} as any));
+    expect(exported.warnings).toContainEqual(expect.stringContaining("references a source AI connection"));
+    expect(exported.manifest.agents[0]?.runtimeConfig.aiConnection).toEqual(aiConnection);
+  });
+
   it("exports agent permission grants through the Paperclip extension and manifest", async () => {
     const db = {
       select: vi.fn((selection: Record<string, unknown>) => ({
