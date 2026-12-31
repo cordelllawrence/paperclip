@@ -1,3 +1,4 @@
+import { registerMcpProfile } from "./mcp-profile.js";
 import { Command } from "commander";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -1371,6 +1372,7 @@ function assertDeleteFlags(opts: CompanyDeleteOptions): void {
 
 export function registerCompanyCommands(program: Command): void {
   const company = program.command("company").description("Company operations");
+  registerMcpProfile(company);
 
   addCommonClientOptions(
     company

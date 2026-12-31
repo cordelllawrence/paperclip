@@ -450,3 +450,20 @@ Review the package and inspect the scoped inputs with `company import <path> --d
 ```
 
 Use `company import <path> --target new --env-inputs /private/location/bindings.json`. Only provide values to a trusted server and verified package. A dry run validates the binding names locally. Application sends the values through the existing import API. The destination can store plain inputs in readable configuration. Supply credentials only for inputs classified as secrets. Omitting the option preserves existing import behavior. Exported defaults are not automatically trusted.
+
+### Move direct MCP assignments
+
+For a credential-free local stdio connection, use an authenticated board context and a trusted, separately approved template on the destination. The assignment file carries a connection name and agent names only. Keep it private. Review both rosters, policies and tool lists before use. Commands, credentials, tool definitions, approval rules and agent instructions are not transferred.
+
+```sh
+pc company mcp-profile "$SOURCE_COMPANY" --export-connection "$SOURCE_ID" > assignments.json
+pc company mcp-profile "$TARGET_COMPANY" --stage assignments.json --template "$APPROVED_TEMPLATE"
+```
+
+Stage creates a new disabled connection. Save its returned ID. Do not repeat staging for an existing connection. Keep agents paused, configure any required task-policy classification with the new ID, review the installed tools, then enable and refresh the catalog using the board. Verify before resuming work.
+
+```sh
+pc company mcp-profile "$TARGET_COMPANY" --verify assignments.json --connection "$NEW_ID"
+```
+
+Verification expects all tools allowed for named agents and off for everyone else. This deliberately narrow check will flag more complex approval policies. It checks access decisions, not tool availability, output quality or task-specific restrictions. Run a harmless positive and negative task test separately. If anything differs, disable the new connection before removing assignments. Reconnect authentication providers separately.
