@@ -52,3 +52,62 @@ describe("local run monitor settings", () => {
     expect(() => runMonitor({ operatorEnv: options.operatorEnv + ".link", clear: true })).toThrow(/regular/);
   });
 });
+
+describe("portable operator profiles", () => {
+  it("exports only supported settings and detects drift without changing the target", () => {
+    const dir = mkdtempSync(join(tmpdir(), "profile-"));
+    try {
+      const source = join(dir, "source.env");
+      const operatorEnv = join(dir, "new.env");
+      const profile = join(dir, "baseline.json");
+      writeFileSync(source, "SECRET=private\nPAPERCLIP_LIMIT_EXPLORATION=1\nPAPERCLIP_CONCISE_COMPLETION=1\nPAPERCLIP_GAP_WATCH_MODE=annotate\nPAPERCLIP_WORKSPACE_HARVEST_ENABLED=1\n");
+      const exported = runMonitor({ operatorEnv: source, exportProfile: true });
+      expect(Object.keys(exported).sort()).toEqual(["settings", "version"]);
+      expect(JSON.stringify(exported)).not.toContain("private");
+      writeFileSync(profile, JSON.stringify(exported));
+      writeFileSync(operatorEnv, "KEEP=yes\n");
+      const check = runMonitor({ operatorEnv, profile, check: true });
+      expect(check).toMatchObject({ changed: false, drift: expect.arrayContaining(["LIMIT_EXPLORATION","CONCISE_COMPLETION","GAP_WATCH_MODE","WORKSPACE_HARVEST_ENABLED"]) });
+      expect(readFileSync(operatorEnv, "utf8")).toBe("KEEP=yes\n");
+      expect(runMonitor({ operatorEnv, profile }).changed).toBe(true);
+      expect(runMonitor({ operatorEnv, profile }).changed).toBe(false);
+      expect(runMonitor({ operatorEnv, profile, check: true }).drift).toEqual([]);
+      expect(readFileSync(operatorEnv, "utf8")).toContain("KEEP=yes");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("rejects unsupported and contradictory profiles before writing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "profile-"));
+    try {
+      const operatorEnv = join(dir, ".env");
+      const profile = join(dir, "settings.json");
+      writeFileSync(operatorEnv, "PAPERCLIP_GAP_WATCH_DISABLED=1\n");
+      for (const settings of [{}, { SECRET: "1" }, { LIMIT_EXPLORATION: "2" }, { LIMIT_EXPLORATION: 1 },
+        { GAP_WATCH_MODE: "annotate" }, { WORKSPACE_HARVEST_ENABLED: "1" }]) {
+        writeFileSync(profile, JSON.stringify({ version: 1, settings }));
+        expect(() => runMonitor({ operatorEnv, profile })).toThrow();
+      }
+      expect(() => runMonitor({ operatorEnv, check: true })).toThrow();
+      expect(() => runMonitor({ operatorEnv, profile, clear: true })).toThrow();
+      expect(readFileSync(operatorEnv, "utf8")).toBe("PAPERCLIP_GAP_WATCH_DISABLED=1\n");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+it("checks partial profiles against the destination and rejects unknown versions", () => {
+  const dir = mkdtempSync(join(tmpdir(), "profile-"));
+  try {
+    const operatorEnv = join(dir, ".env");
+    const profile = join(dir, "settings.json");
+    writeFileSync(operatorEnv, "PAPERCLIP_GAP_WATCH_MODE=annotate\nPAPERCLIP_GAP_WATCH_LOOKBACK_MIN=2880\n");
+    const settings = { WORKSPACE_HARVEST_ENABLED: "1", LIMIT_EXPLORATION: "1" };
+    writeFileSync(profile, JSON.stringify({ version: 2, settings }));
+    expect(() => runMonitor({ operatorEnv, profile })).toThrow(/version/);
+    writeFileSync(profile, JSON.stringify({ version: 1, settings }));
+    expect(runMonitor({ operatorEnv, profile }).settings).toMatchObject({
+      ...settings, GAP_WATCH_LOOKBACK_MIN: "2880", GAP_WATCH_MODE: "annotate",
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

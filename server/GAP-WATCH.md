@@ -79,3 +79,28 @@ revision identifier in a parseable receipt count. The Runner tracks at most
 512 revisions per turn. Repeated reads of the same revision, rejected calls,
 truncated receipts and token generation do not refresh this allowance.
 Other cancellation and provider deadlines still apply.
+
+## Moving monitor settings between installations
+
+Run the matching CLI on the operator host. Identify the environment file actually loaded by the server. Container environment overrides and settings injected by a process manager are outside the file. Use distinct paths for profiles and environment files. Back up the destination first.
+
+```sh
+pc run-monitor --operator-env "$SOURCE_ENV" --export-profile > monitor.json
+pc run-monitor --operator-env "$TARGET_ENV" --profile monitor.json --check --json
+pc run-monitor --operator-env "$TARGET_ENV" --profile monitor.json --json
+pc run-monitor --operator-env "$TARGET_ENV" --profile monitor.json --check --json
+```
+
+Check mode never writes. Exit 2 means drift. Review the listed keys before applying. An export contains all supported monitor settings with file defaults filled in. It omits unrelated environment variables. For a partial update supply only the intended settings. For example, this profile enables OpenCode exploration limits and shorter completion receipts while leaving workspace collection off on a default installation.
+
+```json
+{
+  "version": 1,
+  "settings": {
+    "LIMIT_EXPLORATION": "1",
+    "CONCISE_COMPLETION": "1"
+  }
+}
+```
+
+Gap Watch annotation creates comments. Workspace harvesting can register files for review. Enable each explicitly after reviewing workspace access. Profile application validates their dependencies against the merged settings. Restart or recreate the affected processes, verify the effective settings, and test a fresh assignment. Check mode compares file settings only. Agent permissions, instructions, company policies, providers and tool connections require separate provisioning. To roll back restore the prior file and restart. The group reset also turns exploration limits off.
