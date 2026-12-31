@@ -4302,6 +4302,12 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
           },
         ) as Record<string, unknown>;
         const portablePermissions = pruneDefaultLikeValue(agent.permissions ?? {}, { dropFalseBooleans: true }) as Record<string, unknown>;
+        // Omitted creation permissions can default to true on a new agent.
+        // CEO hiring uses the recorded board decision handled below.
+        if (agent.permissions?.canCreateSkills === false) portablePermissions.canCreateSkills = false;
+        if (agent.role !== "ceo" && agent.permissions?.canCreateAgents === false) {
+          portablePermissions.canCreateAgents = false;
+        }
         if (Object.hasOwn(agent.permissions ?? {}, "interactions")) {
           delete portablePermissions.interactions;
           warnings.push(`Agent ${slug} interaction restrictions are not copied by company packages; configure them through the interaction-permissions CLI after import.`);

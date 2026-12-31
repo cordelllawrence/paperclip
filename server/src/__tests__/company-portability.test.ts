@@ -686,6 +686,30 @@ describe("company portability", () => {
     expect(asTextFile(exported.files["agents/claudecoder/AGENTS.md"])).toContain(`- "${paperclipKey}"`);
   });
 
+  it("preserves creation restrictions that would otherwise default to allowed on import", async () => {
+    const [source] = await agentSvc.list();
+    agentSvc.list.mockResolvedValue([
+      { ...source, name: "Worker", role: "general", permissions: { canCreateAgents: false, canCreateSkills: false } },
+      { ...source, id: "other", name: "Chief", role: "ceo", permissions: { canCreateSkills: false } },
+    ]);
+    const portability = companyPortabilityService({} as any);
+    const include = { company: true, agents: true, projects: false, issues: false, skills: false };
+    const exported = await portability.exportBundle("company-1", { include });
+    agentSvc.list.mockResolvedValue([]);
+    agentSvc.create.mockImplementation(async (_companyId: string, input: Record<string, unknown>) => ({
+      ...input, id: `imported-${input.name}`,
+    }));
+    await portability.importBundle({
+      source: { type: "inline", files: exported.files, rootPath: exported.rootPath },
+      include, target: { mode: "new_company", newCompanyName: "Imported team" },
+      collisionStrategy: "rename", agents: "all",
+    }, "user-1");
+    const permissions = (name: string) => agentSvc.create.mock.calls.find(([, input]) => input.name === name)?.[1].permissions;
+    expect(permissions("Worker")).toMatchObject({ canCreateAgents: false, canCreateSkills: false });
+    expect(permissions("Chief")).toMatchObject({ canCreateSkills: false });
+    expect(permissions("Chief")).not.toHaveProperty("canCreateAgents");
+  });
+
   it("exports a CEO's recorded hiring denial and drops an unrecorded false", async () => {
     const denial = { actorType: "user", actorId: "board-user", at: "2026-11-08T00:00:00.000Z" };
     const ceo = (id: string, name: string, permissions: Record<string, unknown>) => ({
