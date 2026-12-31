@@ -817,6 +817,11 @@ describe("company portability", () => {
                 permissionKey: "skills:create",
                 scope: { targetAgentIds: ["agent-1"] },
               },
+              {
+                principalId: "agent-1",
+                permissionKey: "tasks:assign_scope",
+                scope: { subtreeRootAgentId: "agent-1" },
+              },
             ];
           }),
         })),
@@ -838,6 +843,10 @@ describe("company portability", () => {
       {
         permissionKey: "skills:create",
         scope: { targetAgentIds: ["agent-1"] },
+      },
+      {
+        permissionKey: "tasks:assign_scope",
+        scope: { subtreeRootAgentId: "$self" },
       },
     ]);
   });
@@ -2167,6 +2176,9 @@ describe("company portability", () => {
             "      type: process",
             "      config: {}",
             "    permissionGrants:",
+            "      - permissionKey: tasks:assign_scope",
+            "        scope:",
+            '          subtreeRootAgentId: "$self"',
             "      - permissionKey: agents:suggest-changes",
             "      - permissionKey: skills:create",
             "        scope:",
@@ -2189,6 +2201,10 @@ describe("company portability", () => {
       collisionStrategy: "rename",
     }, "user-1");
 
+    expect(accessSvc.setPrincipalPermission).toHaveBeenCalledWith(
+      "company-1", "agent", "agent-imported", "tasks:assign_scope", true, "user-1",
+      { subtreeRootAgentId: "agent-imported" },
+    );
     expect(accessSvc.setPrincipalPermission).toHaveBeenCalledWith(
       "company-1",
       "agent",

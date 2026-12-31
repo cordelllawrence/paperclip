@@ -3590,7 +3590,9 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
         grant.permissionKey,
         true,
         grantedByUserId,
-        grant.scope ?? null,
+        grant.permissionKey === "tasks:assign_scope" && grant.scope?.subtreeRootAgentId === "$self"
+          ? { ...grant.scope, subtreeRootAgentId: agentId }
+          : grant.scope ?? null,
       );
     }
   }
@@ -4002,7 +4004,9 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
       const grants = permissionGrantsByAgentId.get(row.principalId) ?? [];
       grants.push({
         permissionKey: row.permissionKey as PermissionKey,
-        scope: isPlainRecord(row.scope) ? row.scope : null,
+        scope: isPlainRecord(row.scope) && row.permissionKey === "tasks:assign_scope" && row.scope.subtreeRootAgentId === row.principalId
+          ? { ...row.scope, subtreeRootAgentId: "$self" }
+          : isPlainRecord(row.scope) ? row.scope : null,
       });
       permissionGrantsByAgentId.set(row.principalId, grants);
     }
