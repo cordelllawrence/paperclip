@@ -334,7 +334,10 @@ describe("human blocker request admission", () => {
         db, runId: continuations[0]!.id,
         issue: { id: issueId, companyId, assigneeAgentId: binding.agentId, description: brief, parentId: null },
       });
-      expect(await check()).toMatchObject({ ok: false, code: "completion_missing_document" });
+      expect(await check()).toMatchObject({
+        ok: false, code: "completion_missing_document",
+        message: expect.stringMatching(/keyed editorial-priority.*workspace file does not count.*write_document.*baseRevisionId/),
+      });
       await docs.upsertIssueDocument({
         issueId, key, format: "markdown", body: "Hero first.",
         createdByAgentId: binding.agentId, createdByRunId: continuations[0]!.id,

@@ -196,7 +196,10 @@ export async function assertCompletionArtifact(input: {
       ok: false,
       code: doc ? "completion_document_by_other_agent" : "completion_missing_document",
       message: "The assignee must save a nonempty task document" + (key ? " keyed " + key : "") +
-        " on this issue before closing. Check the latest revision and author.",
+        " on this issue before closing. A workspace file does not count. " +
+        "Use the active task’s write_document operation with key, title, body, baseRevisionId and idempotencyKey. " +
+        "Use null for a new baseRevisionId or the latest revision ID for edits. Verify the saved revision and author. " +
+        "If you cannot save it, report the blocker instead of retrying completion.",
       details: { key },
     };
   }
