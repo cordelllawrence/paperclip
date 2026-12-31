@@ -19,6 +19,107 @@ one environment. They do not establish general performance gains. We isolate
 small, reproducible fixes for upstream review and keep deployment-specific
 services and private traces outside this repository.
 
+## Install RC31 from source
+
+RC31 targets the upstream baseline `e6dc684e38`. Clone this fork's
+`rc31` branch and run the commands below from its root. The npm quickstart
+in the upstream README installs a different build.
+
+For the tested Linux x86-64 build, use Node 24.22.3, pnpm 9.15.4, Git,
+OpenSSL, a C compiler with Node headers, and rustup. Use a non-root account for
+embedded PostgreSQL. Start with a new data directory. Keep an existing
+installation and its backup separate until you have tested upgrades.
+
+```sh
+git switch rc31
+(cd packages/paperclip-runner && rustup toolchain install)
+pnpm install --frozen-lockfile
+export PAPERCLIP_BUILD_COMMIT="$(git rev-parse HEAD)"
+pnpm build
+pnpm --filter @paperclipai/server build:runtime
+```
+
+For a local trial, choose an unused home directory. The example creates a
+signing key once. Keep it private and stable across restarts. If you already
+manage secrets, use your existing secure provisioning mechanism instead.
+
+```sh
+export PAPERCLIP_HOME="$HOME/.paperclip-rc31"
+mkdir -p -m 700 "$PAPERCLIP_HOME"
+if [ ! -e "$PAPERCLIP_HOME/agent.key" ]; then
+  (umask 077 && openssl rand -hex 32 > "$PAPERCLIP_HOME/agent.key")
+fi
+export PAPERCLIP_AGENT_JWT_SECRET="$(cat "$PAPERCLIP_HOME/agent.key")"
+PAPERCLIP_DEPLOYMENT_MODE=local_trusted HOST=127.0.0.1 PORT=3100 \
+  PAPERCLIP_MIGRATION_AUTO_APPLY=true NODE_ENV=production \
+  node server/dist-runtime/index.mjs
+```
+
+Keep this trusted instance on loopback. Automatic migrations here are for
+the empty trial database. For shared use, configure authenticated access
+before exposing the service. In another terminal at the same checkout,
+use the same home directory and the source CLI.
+
+```sh
+export PAPERCLIP_HOME="$HOME/.paperclip-rc31"
+pnpm paperclipai open
+pnpm --silent paperclipai company list --json
+```
+
+Create a company and at least one worker in the UI. The deployment check
+requires an instance administrator with configuration access. Substitute
+the UUID shown by the company list.
+
+```sh
+pnpm --silent paperclipai doctor --deployment COMPANY_ID --strict --json
+```
+
+The production bundle and source CLI above are the tested workspace paths.
+The unpackaged CLI needs its generated npm dependencies, and directly
+starting the unbundled server can leave workspace imports unresolved.
+
+## Configure an OpenCode worker
+
+Put the OpenCode executable on the worker PATH. The Linux workspace
+installation includes it under `packages/paperclip-runner/node_modules/.bin`.
+Set PATH before starting the server and run the native environment check. For an OpenAI-compatible local gateway, use the same
+destination URL in the server registry, worker config and agent model
+profile. A container's localhost refers to that container. Example server
+environment variable to set before starting the service:
+
+```sh
+export PAPERCLIP_LOCAL_PROVIDERS='{"team":{"baseUrl":"http://inference.example:8080/v1","displayName":"Team"}}'
+```
+
+Example worker configuration in `~/.config/opencode/opencode.json` for
+the account running OpenCode. Replace the example endpoint, model name
+and limits with values verified on your inference server.
+
+```json
+{
+  "provider": {
+    "team": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "http://inference.example:8080/v1" },
+      "models": { "writer": { "limit": { "context": 32768, "output": 4096 } } }
+    }
+  }
+}
+```
+
+Choose `team/writer` for the worker. Check a real request to confirm
+the route, tool support and effective token limits. Use the
+[CLI guide](cli/README.md) for import bindings and tool assignments.
+Import only intended roles, review grants, rebind AI connections and
+provision credentials at the destination. Do not share signing keys,
+private company exports or provider credentials in this repository.
+
+A passing configuration check is a starting point. Give the lead a small
+draft-only assignment requiring a second perspective. Confirm the lead
+delegates, can read the saved child documents and resumes automatically.
+Inspect the final document and individual tool results before judging
+success. A completed tool event can contain a rejected operation.
+
 ## Check one capability at a time
 
 1. Create a project and a worker. Verify an ordinary task and inspect its
