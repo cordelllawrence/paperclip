@@ -867,6 +867,24 @@ type PortableAgentPermissionGrant = CompanyPortabilityAgentManifestEntry["permis
 
 const VALID_PERMISSION_KEYS = new Set<PermissionKey>(PERMISSION_KEYS);
 
+// A relocated provider can still serve requests while the Runner silently
+// ignores a profile bound to its old endpoint. Never print registry values.
+function localProfileMismatch(config: Record<string, unknown>): boolean {
+  const profile = config.openCodeModelProfile;
+  if (!isPlainRecord(profile) || typeof profile.baseUrl !== "string" || typeof config.model !== "string") return false;
+  const binding = isPlainRecord(config.env) ? config.env.PAPERCLIP_LOCAL_PROVIDERS : undefined;
+  const raw = isPlainRecord(binding) && binding.type === "plain" ? binding.value : binding;
+  if (typeof raw !== "string" || !config.model.includes("/")) return false;
+  try {
+    const registry: unknown = JSON.parse(raw);
+    const provider = isPlainRecord(registry) ? registry[config.model.split("/", 1)[0]!] : undefined;
+    return !isPlainRecord(provider) || typeof provider.baseUrl !== "string"
+      || provider.baseUrl.replace(/\/+$/, "") !== profile.baseUrl.replace(/\/+$/, "");
+  } catch {
+    return true;
+  }
+}
+
 function normalizePortablePermissionGrants(value: unknown): PortableAgentPermissionGrant[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry): PortableAgentPermissionGrant[] => {
@@ -5828,6 +5846,9 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
             permissions: manifestAgent.permissions,
             metadata: manifestAgent.metadata,
           };
+          if (localProfileMismatch(patch.adapterConfig)) {
+            warnings.push(`Agent ${manifestAgent.slug} has an OpenCode model profile that does not match its local provider registry. Check the provider and profile base URL before activation.`);
+          }
           // "import", not "system": the UI reads this to explain that the
           // agent was parked by the import safety default and to offer a
           // scoped resume; "system" stays reserved for platform-managed

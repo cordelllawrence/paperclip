@@ -801,6 +801,29 @@ describe("company portability", () => {
     expect(agentInstructionsSvc.exportFiles).toHaveBeenCalledTimes(1);
   });
 
+  it.each([["http://source.invalid/", false], ["http://destination.invalid", true]] as const)(
+    "checks imported profile endpoints against the destination provider %s", async (baseUrl, mismatch) => {
+      const [worker] = await agentSvc.list();
+      agentSvc.list.mockResolvedValue([{ ...worker, adapterConfig: {
+        model: "team/worker", openCodeModelProfile: { model: "worker", baseUrl: "http://source.invalid" },
+        env: { PAPERCLIP_LOCAL_PROVIDERS: { type: "plain", value: "{}" } },
+      } }]);
+      const portability = companyPortabilityService({} as any);
+      const exported = await exportCompanyAndAgents(portability);
+      const slug = exported.manifest.agents[0]!.slug;
+      agentSvc.list.mockResolvedValue([]);
+      const result = await portability.importBundle({
+        source: { type: "inline", files: exported.files, rootPath: exported.rootPath },
+        include: { company: true, agents: true, projects: false, issues: false, skills: false },
+        target: { mode: "new_company", newCompanyName: "Destination" },
+        agents: "all", collisionStrategy: "rename",
+        secretValues: { [`agent:${slug}:PAPERCLIP_LOCAL_PROVIDERS`]: JSON.stringify({ team: { baseUrl } }) },
+      }, "user-1");
+      expect(result.warnings.some(w => w.includes("local provider registry"))).toBe(mismatch);
+      expect(result.warnings.join(" ")).not.toContain(baseUrl);
+    },
+  );
+
   it("flags source AI bindings without silently falling back to another provider", async () => {
     const [worker] = await agentSvc.list();
     const aiConnection = { mode: "delegated", connectionId: "original-connection", grantId: "original-grant" };
