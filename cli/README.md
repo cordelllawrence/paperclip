@@ -440,3 +440,13 @@ MIT &copy; 2026 [Paperclip Labs, Inc](https://paperclip.ing)
 <p align="center">
   <sub>Open source under MIT. Built for people who want to get work done, not babysit agents.</sub>
 </p>
+
+### Supply destination environment bindings on import
+
+Review the package and inspect the scoped inputs with `company import <path> --dry-run --json`. Store reviewed values in a private JSON file outside the package, keyed by agent or project slug. For example:
+
+```json
+{"agent:research:REGISTRY":"https://models.example.org/v1"}
+```
+
+Use `company import <path> --target new --env-inputs /private/location/bindings.json`. Only provide values to a trusted server and verified package. A dry run validates the binding names locally. Application sends the values through the existing import API. The destination can store plain inputs in readable configuration. Supply credentials only for inputs classified as secrets. Omitting the option preserves existing import behavior. Exported defaults are not automatically trusted.

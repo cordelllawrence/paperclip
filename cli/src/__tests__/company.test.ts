@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompanyPortabilityPreviewResult } from "@paperclipai/shared";
 import {
+  parseImportEnvInputs,
   buildCompanyDashboardUrl,
   buildDefaultImportAdapterOverrides,
   buildDefaultImportSelectionState,
@@ -808,5 +809,19 @@ describe("default adapter overrides", () => {
         adapterType: "claude_local",
       },
     });
+  });
+});
+
+describe("company import operator bindings", () => {
+  const provider = { ...openAiEnvInput(), key: "REGISTRY", kind: "plain" as const };
+  it("accepts explicit scoped values without importing package defaults", () => {
+    const values = { "agent:ceo:REGISTRY": "destination" };
+    expect(parseImportEnvInputs(JSON.stringify(values), [provider, openAiEnvInput()])).toEqual(values);
+  });
+  it("refuses unknown, unscoped, empty, and malformed values without quoting them", () => {
+    for (const input of ["{private", "[]", "{}", '{"REGISTRY":"private"}', '{"agent:other:REGISTRY":"private"}',
+      '{"agent:ceo:REGISTRY":1}', '{"agent:ceo:REGISTRY":" "}']) {
+      expect(() => parseImportEnvInputs(input, [provider])).toThrow(/^Invalid import binding file$/);
+    }
   });
 });

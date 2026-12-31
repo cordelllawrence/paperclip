@@ -92,6 +92,7 @@ interface CompanyFeedbackOptions extends BaseClientOptions {
 }
 
 interface CompanyImportOptions extends BaseClientOptions {
+  envInputs?: string;
   include?: string;
   target?: CompanyImportTargetMode;
   companyId?: string;
@@ -204,6 +205,31 @@ function parseCsvValues(input: string | undefined): string[] {
 
 function isInteractiveTerminal(): boolean {
   return Boolean(process.stdin.isTTY && process.stdout.isTTY);
+}
+
+// Only accept explicit, destination-owned, scoped values. Never silently apply
+// environment defaults from a package or echo a binding in a parse error.
+export function parseImportEnvInputs(
+  text: string,
+  inputs: CompanyPortabilityPreviewResult["envInputs"],
+): Record<string, string> {
+  const invalid = () => new Error("Invalid import binding file");
+  let values: unknown;
+  try { values = JSON.parse(text); } catch { throw invalid(); }
+  if (!values || typeof values !== "object" || Array.isArray(values) || !Object.keys(values).length) {
+    throw invalid();
+  }
+  const allowed = new Set(inputs.flatMap(input => {
+    if (input.agentSlug) return [`agent:${input.agentSlug}:${input.key}`];
+    if (input.projectSlug) return [`project:${input.projectSlug}:${input.key}`];
+    return [];
+  }));
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(values)) {
+    if (!allowed.has(key) || typeof value !== "string" || !value.trim()) throw invalid();
+    result[key] = value;
+  }
+  return result;
 }
 
 function resolveImportInclude(input: string | undefined): CompanyPortabilityInclude {
@@ -1647,6 +1673,7 @@ export function registerCompanyCommands(program: Command): void {
       .option("--include <values>", "Comma-separated include set: company,agents,projects,issues,tasks,skills")
       .option("--target <mode>", "Target mode: new | existing")
       .option("-C, --company-id <id>", "Existing target company ID")
+      .option("--env-inputs <file>", "Local JSON of scoped agent:<slug>:<key> or project:<slug>:<key> values for import")
       .option("--new-company-name <name>", "Name override for --target new")
       .option("--agents <list>", "Comma-separated agent slugs to import, or all", "all")
       .option("--collision <mode>", "Collision strategy: rename | skip | replace", "rename")
@@ -1797,6 +1824,9 @@ export function registerCompanyCommands(program: Command): void {
           if (!preview) {
             throw new Error("Import preview returned no data.");
           }
+          const bindings = opts.envInputs === undefined ? {} : {
+            secretValues: parseImportEnvInputs(await readFile(opts.envInputs, "utf8"), preview.envInputs),
+          };
           const adapterOverrides = buildDefaultImportAdapterOverrides(preview);
           const adapterMessages = buildDefaultImportAdapterMessages(adapterOverrides);
 
@@ -1853,10 +1883,11 @@ export function registerCompanyCommands(program: Command): void {
           const imported = transferId
             ? await ctx.api.post<CompanyPortabilityImportResult>(
                 `/api/companies${companyImportTransferApplyPath(transferId)}`,
-                { ...transferMeta, selectedFiles, adapterOverrides },
+                { ...transferMeta, selectedFiles, adapterOverrides, ...bindings },
               )
             : await ctx.api.post<CompanyPortabilityImportResult>(importApiPath, {
                 ...previewPayload,
+                ...bindings,
                 adapterOverrides,
               });
           if (!imported) {
