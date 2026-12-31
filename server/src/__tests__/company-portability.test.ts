@@ -1269,6 +1269,7 @@ describe("company portability", () => {
       },
     ]);
 
+    vi.stubEnv("PAPERCLIP_BUILD_COMMIT", "b".repeat(40));
     const exported = await portability.exportBundle("company-1", {
       include: {
         company: true,
@@ -1277,7 +1278,8 @@ describe("company portability", () => {
         issues: false,
         skills: true,
       },
-    });
+    }).finally(() => vi.unstubAllEnvs());
+    expect(asTextFile(exported.files["skills/paperclipai/paperclip/release-changelog/SKILL.md"])).toContain("b".repeat(40));
 
     expect(asTextFile(exported.files["skills/local/release-changelog/SKILL.md"])).toContain("# Local Release Changelog");
     expect(asTextFile(exported.files["skills/paperclipai/paperclip/release-changelog/SKILL.md"])).toContain("metadata:");

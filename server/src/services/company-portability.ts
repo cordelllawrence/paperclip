@@ -1,3 +1,4 @@
+import { readBuildCommit, parseBuildCommit } from "../build-commit.js";
 import { publishActivity, type ActivityPublication } from "./activity-log.js";
 import { currentPluginInteractionOrigin } from "./plugin-interaction-context.js";
 import { assertAgentInteraction } from "./agent-interaction-policy.js";
@@ -2616,12 +2617,15 @@ function applySelectedFilesToSource(source: ResolvedSource, selectedFiles?: stri
 }
 
 async function resolveBundledSkillsCommit() {
+  // Packaged builds usually have no Git checkout.
+  const stamp = readBuildCommit();
+  if (stamp) return stamp;
   if (!bundledSkillsCommitPromise) {
     bundledSkillsCommitPromise = execFileAsync("git", ["rev-parse", "HEAD"], {
       cwd: process.cwd(),
       encoding: "utf8",
     })
-      .then(({ stdout }) => stdout.trim() || null)
+      .then(({ stdout }) => parseBuildCommit(stdout))
       .catch(() => null);
   }
   return bundledSkillsCommitPromise;
@@ -2630,7 +2634,8 @@ async function resolveBundledSkillsCommit() {
 async function buildSkillSourceEntry(skill: CompanySkill) {
   const metadata = isPlainRecord(skill.metadata) ? skill.metadata : null;
   if (asString(metadata?.sourceKind) === "paperclip_bundled") {
-    const commit = await resolveBundledSkillsCommit();
+    const commit = await resolveBundledSkillsCommit() ?? parseBuildCommit(skill.sourceRef);
+    if (!commit) throw unprocessable("Cannot export bundled skills without a build revision. Set PAPERCLIP_BUILD_COMMIT to the full build SHA or omit skills.");
     return {
       kind: "github-dir",
       repo: "paperclipai/paperclip",
