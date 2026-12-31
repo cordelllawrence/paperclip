@@ -645,6 +645,18 @@ describe("company portability", () => {
     expect(exported.warnings).toContain("Agent claudecoder PATH override was omitted from export because it is system-dependent.");
   });
 
+  it("excludes instruction backups without stripping legitimate companion files", async () => {
+    agentInstructionsSvc.exportFiles.mockResolvedValue({
+      entryFile: "AGENTS.md", warnings: [],
+      files: { "AGENTS.md": "Current", "AGENTS.md.bak-1234567890": "Obsolete", "notes/guide.md~": "Old",
+        "notes/guide.md": "Current guide", "backup-policy.md": "Keep me" },
+    });
+    const { files } = await exportCompanyAndAgents(companyPortabilityService({} as any));
+    expect(Object.keys(files).some(key => key.includes(".bak-") || key.endsWith("~"))).toBe(false);
+    expect(files["agents/cmo/notes/guide.md"]).toBe("Current guide");
+    expect(files["agents/cmo/backup-policy.md"]).toBe("Keep me");
+  });
+
   it("exports saved instructions for an agent whose managed files still need migration", async () => {
     // The instructions service owns the fallback; export must opt into it so
     // one unmigrated agent cannot fail the whole package with a 503.

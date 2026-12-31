@@ -4339,6 +4339,10 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
         }
         for (const [relativePath, content] of Object.entries(exportedInstructions.files)) {
           const targetPath = `agents/${slug}/${relativePath}`;
+          if (relativePath !== exportedInstructions.entryFile && /(?:~|\.bak(?:[-.]\d+)?)$/i.test(relativePath)) {
+            warnings.push(`Skipped instruction backup for agent ${slug}.`);
+            continue;
+          }
           if (relativePath === exportedInstructions.entryFile) {
             files[targetPath] = buildMarkdown(
               stripEmptyValues({
