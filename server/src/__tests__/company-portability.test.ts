@@ -39,6 +39,7 @@ const accessSvc = {
   ensureRoleDefaultGrants: vi.fn(),
   listActiveUserMemberships: vi.fn(),
   copyActiveUserMemberships: vi.fn(),
+  listPrincipalGrants: vi.fn(async () => []),
   setPrincipalPermission: vi.fn(),
 };
 

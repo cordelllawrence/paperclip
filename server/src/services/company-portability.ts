@@ -3263,6 +3263,7 @@ function buildManifestFromPackageFiles(
       runtimeConfig,
       permissions: extensionPermissions ?? {},
       permissionGrants: extensionPermissionGrants,
+      ...(extension.permissionGrantsComplete === true ? { permissionGrantsComplete: true } : {}),
       budgetMonthlyCents:
         typeof extension.budgetMonthlyCents === "number" && Number.isFinite(extension.budgetMonthlyCents)
           ? Math.max(0, Math.floor(extension.budgetMonthlyCents))
@@ -4375,6 +4376,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
           },
           runtime: portableRuntimeConfig,
           permissions: portablePermissions,
+          permissionGrantsComplete: true,
           permissionGrants: portablePermissionGrants.length > 0 ? portablePermissionGrants : undefined,
           budgetMonthlyCents: (agent.budgetMonthlyCents ?? 0) > 0 ? agent.budgetMonthlyCents : undefined,
           metadata: (agent.metadata as Record<string, unknown> | null) ?? null,
@@ -5895,14 +5897,20 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
           }, { createdByUserId: actorUserId, createdByAgentId: actorAgentId, createdByAgentCompanyId: actorAgentCompanyId ?? undefined });
           created = await applyImportedCeoHiringDenial(targetCompany.id, created, manifestAgent.permissions) ?? created;
           await access.ensureMembership(targetCompany.id, "agent", created.id, "member", "active");
-          await access.setPrincipalPermission(
-            targetCompany.id,
-            "agent",
-            created.id,
-            "tasks:assign",
-            true,
-            actorUserId ?? null,
-          );
+          // Hire provisions defaults even when the source operator revoked them.
+          // Only a complete snapshot can distinguish revocations from omitted data.
+          const grants = importedGrants(created, manifestAgent);
+          if ("permissionGrantsComplete" in manifestAgent && manifestAgent.permissionGrantsComplete === true) {
+            const retained = new Set(grants.map(grant => grant.permissionKey));
+            for (const grant of await access.listPrincipalGrants(targetCompany.id, "agent", created.id)) {
+              const key = grant.permissionKey as PermissionKey;
+              if (!retained.has(key)) {
+                await access.setPrincipalPermission(targetCompany.id, "agent", created.id, key, false, actorUserId ?? null);
+              }
+            }
+          } else {
+            await access.setPrincipalPermission(targetCompany.id, "agent", created.id, "tasks:assign", true, actorUserId ?? null);
+          }
           try {
             const materialized = await instructions.materializeManagedBundle(created, bundleFiles, {
               clearLegacyPromptTemplate: true,
@@ -5915,7 +5923,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
           await applyImportedAgentPermissionGrants(
             targetCompany.id,
             created.id,
-            importedGrants(created, manifestAgent),
+            grants,
             actorUserId ?? null,
           );
           agentStatusById.set(created.id, created.status ?? (pauseAutomations ? "paused" : "idle"));

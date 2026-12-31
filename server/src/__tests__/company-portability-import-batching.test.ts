@@ -21,6 +21,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { companyPortabilityService } from "../services/company-portability.js";
+import { accessService } from "../services/access.js";
 import { issueService } from "../services/issues.js";
 import { workProductService } from "../services/work-products.js";
 import type { ImportIssueWorkProductRow } from "../services/import-write-types.js";
@@ -245,6 +246,36 @@ describeEmbeddedPostgres("company import batches inserts", () => {
   beforeEach(() => {
     counts.reset();
   });
+
+  it("preserves revoked defaults across a real agent export and hire", async () => {
+    const service = companyPortabilityService(db);
+    const access = accessService(db);
+    const include = { company: true, agents: true, projects: false, issues: false, skills: false };
+    const load = (files: Record<string, CompanyPortabilityFileEntry>) => service.importBundle({
+      source: { type: "inline", rootPath: "example", files }, include,
+      target: { mode: "new_company", newCompanyName: "Parity " + randomUUID() },
+      collisionStrategy: "rename", agents: "all", pauseAutomations: true,
+    }, "user-parity");
+    const original = await load({
+      "COMPANY.md": "---\nname: Example\n---\n",
+      "agents/worker/AGENTS.md": "---\nname: Worker\nslug: worker\nkind: agent\n---\nWorker",
+    });
+    const worker = original.agents.find(a => a.slug === "worker")!.id!;
+    const revoked = ["tasks:assign", "skills:create", "tools:manage_connections"] as const;
+    for (const key of revoked) {
+      expect(await access.hasPermission(original.company.id, "agent", worker, key)).toBe(true);
+      await access.setPrincipalPermission(original.company.id, "agent", worker, key, false, null);
+      expect(await access.hasPermission(original.company.id, "agent", worker, key)).toBe(false);
+    }
+    const exported = await service.exportBundle(original.company.id, { include });
+    const restored = await load(exported.files);
+    const target = restored.agents.find(a => a.slug === "worker")!.id!;
+    expect(target).not.toBe(worker);
+    for (const key of revoked) {
+      expect(await access.hasPermission(restored.company.id, "agent", target, key), key).toBe(false);
+    }
+    expect(await access.hasPermission(restored.company.id, "agent", target, "tools:use")).toBe(true);
+  }, 30_000);
 
   it("rolls back a new company when an external skill has no immutable revision", async () => {
     const name = "Import rollback " + randomUUID();
