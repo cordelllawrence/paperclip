@@ -467,3 +467,20 @@ pc company mcp-profile "$TARGET_COMPANY" --verify assignments.json --connection 
 ```
 
 Verification expects all tools allowed for named agents and off for everyone else. This deliberately narrow check will flag more complex approval policies. It checks access decisions, not tool availability, output quality or task-specific restrictions. Run a harmless positive and negative task test separately. If anything differs, disable the new connection before removing assignments. Reconnect authentication providers separately.
+
+### Check a running company before assigning work
+
+Use a signed-in instance administrator with company configuration access. The server and CLI must both support this command. Replace COMPANY_ID with the company UUID.
+
+```sh
+pc doctor --deployment COMPANY_ID
+pc doctor --deployment COMPANY_ID --strict --json
+```
+
+Plain `pc doctor` checks the local installation. Deployment mode reads the running server's configuration, agent lifecycle, active AI connection and grant pairs, and local OpenCode provider settings. It never repairs, dispatches a task, resolves secret references or contacts a model. It returns a nonzero exit status for failures or an unavailable report. Strict mode also fails on warnings. Each finding includes a stable code, guidance and, where applicable, an agent ID. A paused import may produce warnings until you activate the intended workers.
+
+Provision a unique persistent `PAPERCLIP_AGENT_JWT_SECRET` on the destination server, or verify the existing `BETTER_AUTH_SECRET` fallback. Restart after changing server environment settings. Keep secrets out of company packages. Select destination AI connections in Configuration and verify responsible-user access separately.
+
+For local OpenCode, compare the model ID and endpoint in the local provider registry, the agent profile and the worker's native configuration. Host inspection is limited to the conventional opencode/opencode.json file under the server's XDG config directory or ~/.config. Custom configuration, remote workers, dynamic routing and secret-backed registries need separate verification. A model profile does not provision a provider or set inference server limits.
+
+A clean report establishes only the inspected configuration. Run the native environment test and a fresh delegated assignment. Confirm successful API responses for task and cross-task document reads, required tool access, stored output and automatic parent completion. Check actual token limits at the provider.

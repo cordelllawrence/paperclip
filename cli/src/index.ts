@@ -1,3 +1,4 @@
+import { addCommonClientOptions, apiPath, handleCommandError, printOutput, resolveCommandContext } from "./commands/client/common.js";
 import { registerRuntimeCommands } from "./commands/runtime.js";
 import { registerEmailCommands } from "./commands/client/email.js";
 import { registerMcpCommands } from "./commands/mcp.js";
@@ -165,17 +166,40 @@ program
   .option("--run", "Start Paperclip immediately after saving config", false)
   .action(onboard);
 
-program
-  .command("doctor")
-  .description("Run diagnostic checks on your Paperclip setup")
-  .option("-c, --config <path>", "Path to config file")
-  .option("-d, --data-dir <path>", DATA_DIR_OPTION_HELP)
-  .option("--repair", "Attempt to repair issues automatically")
+addCommonClientOptions(program.command("doctor")
+  .description("Run local diagnostics or check a running company deployment")
+  .option("--deployment <companyId>", "Check server configuration and agents as instance admin (read-only)")
+  .option("--strict", "Treat deployment warnings as failures")
+  .option("--repair", "Attempt to repair local issues automatically")
   .alias("--fix")
   .option("-y, --yes", "Skip repair confirmation prompts")
   .action(async (opts) => {
-    await doctor(opts);
-  });
+    if (opts.deployment === undefined) {
+      if (opts.strict || opts.json || opts.apiBase || opts.apiKey || opts.context || opts.profile || opts.runId) {
+        throw new Error("Remote options, --strict and --json require --deployment <companyId>");
+      }
+      await doctor(opts);
+      return;
+    }
+    try {
+      if (opts.repair || opts.yes) throw new Error("Deployment checks are read-only. Omit --repair and --yes.");
+      const { api } = resolveCommandContext(opts);
+      const report = await api.get<{
+        scope: string; checked: number; failed: number; warned: number;
+        findings: Array<{ agentId?: string; level: string; code: string; message: string }>;
+      }>(apiPath`/api/companies/${opts.deployment}/deployment-readiness`);
+      if (report?.scope !== "configuration" || !Array.isArray(report.findings)) throw new Error("Deployment check unavailable");
+      if (opts.json) printOutput(report, { json: true });
+      else {
+        console.log(`Configuration check for ${report.checked} agents. ${report.failed} failures, ${report.warned} warnings.`);
+        for (const finding of report.findings) {
+          console.log(`[${finding.level}] ${finding.agentId ?? "server"} ${finding.code} — ${finding.message}`);
+        }
+        console.log("Verify model access, tool permissions and task completion with a fresh assignment.");
+      }
+      if (report.failed || (opts.strict && report.warned)) process.exitCode = 1;
+    } catch (error) { handleCommandError(error); }
+  }));
 
 program
   .command("env")

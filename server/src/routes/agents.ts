@@ -1,3 +1,4 @@
+import { deploymentReadiness, hostOpenCodeProviders } from "../services/deployment-readiness.js";
 import { z } from "zod";
 import { withRemoteCommandAdapter } from "@paperclipai/adapter-utils/remote-command-environment";
 import { assertDotWorkspaceAccessAllowed, DOT_WORKSPACE_UNSUPPORTED_MESSAGE, hostCommandsRestricted, hostWorkspaceCommandUnavailable, isDotWorkspaceAccessUnsupportedForTarget, managedSandboxFloorActive, permittedWorkingFolderConfig } from "../services/managed-sandbox-host-floor.js";
@@ -4550,6 +4551,29 @@ function inlineAgentFileMimeType(filename: string): string | null {
       res.json(annotateConnectorSkills(withAssignedSkillVersions(snapshot, nextAdapterConfig), connectorAssignments));
     },
   );
+
+  router.get("/companies/:companyId/deployment-readiness", async (req, res) => {
+    assertInstanceAdmin(req);
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (!await actorCanReadConfigurationsForCompany(req, companyId)) throw forbidden("Configuration access required");
+    const [roster, grants, providers] = await Promise.all([
+      svc.list(companyId),
+      db.select({ id: connectionGrants.id, connection: toolConnections.id })
+        .from(connectionGrants).innerJoin(toolConnections, and(
+          eq(toolConnections.companyId, connectionGrants.companyId),
+          eq(toolConnections.id, connectionGrants.connectionId),
+        )).where(and(
+          eq(connectionGrants.companyId, companyId), eq(connectionGrants.status, "active"),
+          eq(toolConnections.connectionPurpose, "ai"), eq(toolConnections.enabled, true),
+          eq(toolConnections.status, "active"), eq(toolConnections.healthStatus, "ok"),
+        )),
+      hostOpenCodeProviders(),
+    ]);
+    res.set("Cache-Control", "no-store");
+    res.json(deploymentReadiness(roster.filter(a => a.companyId === companyId),
+      new Map(grants.map(g => [g.id, g.connection])), providers));
+  });
 
   router.get("/companies/:companyId/agents", async (req, res) => {
     const companyId = req.params.companyId as string;
