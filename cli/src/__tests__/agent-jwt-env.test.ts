@@ -24,12 +24,22 @@ function tempConfigPath(): string {
 describe("agent jwt env helpers", () => {
   beforeEach(() => {
     process.env = { ...ORIGINAL_ENV };
+    delete process.env.BETTER_AUTH_SECRET;
     delete process.env.PAPERCLIP_AGENT_JWT_SECRET;
     delete process.env.PAPERCLIP_TOOL_ACTION_SIGNING_SECRET;
   });
 
   afterEach(() => {
     process.env = { ...ORIGINAL_ENV };
+  });
+
+  it("recognizes the server fallback without printing it or generating a new secret", () => {
+    process.env.BETTER_AUTH_SECRET = "private-value";
+    const config = tempConfigPath();
+    const check = agentJwtSecretCheck(config);
+    expect(check.status).toBe("pass");
+    expect(JSON.stringify(check)).not.toContain("private-value");
+    expect(fs.existsSync(resolveAgentJwtEnvFile(config))).toBe(false);
   });
 
   it("writes .env next to explicit config path", () => {
